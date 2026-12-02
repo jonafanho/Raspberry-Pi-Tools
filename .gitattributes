@@ -1,0 +1,9 @@
+# Repo config files — stay LF in working tree so `core.autocrlf=true` clones don't rewrite them.
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.editorconfig text eol=lf
+
+# Source and docs also follow .editorconfig (LF), regardless of core.autocrlf.
+*.py text eol=lf
+*.toml text eol=lf
+*.md text eol=lf

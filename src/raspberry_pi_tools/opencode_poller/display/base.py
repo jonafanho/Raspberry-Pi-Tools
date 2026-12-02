@@ -1,0 +1,33 @@
+"""Display contract shared by all output implementations."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class DisplayState:
+	"""Everything a display needs in order to render the current poll result."""
+
+	title: str
+	text: str | None = None
+	tool_counts: Mapping[str, int] = field(default_factory=dict)
+
+
+class Display(ABC):
+	"""Abstract output device.
+
+	Implementations live in sibling modules (for example ``console`` or
+	``st7920``) and decide both how to talk to the hardware and how to lay out
+	the text. The poller only calls :meth:`update` when the state changes.
+	"""
+
+	@abstractmethod
+	def update(self, state: DisplayState) -> None:
+		"""Render ``state`` to the device."""
+
+	def close(self) -> None:
+		"""Release hardware resources. The default implementation does nothing."""
+		return None
