@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
-import requests
 import time
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import requests
 
 from .._gpio import load_gpio
 
@@ -35,6 +36,7 @@ def is_peak_time(now: datetime, holidays: Mapping[str, Any]) -> bool:
 
 
 class DeepSeekPeakHours:
+	# noinspection bad-return
 	def __init__(self, gpio: Any | None = None) -> None:
 		self.gpio = gpio if gpio is not None else load_gpio()
 		self.timezone = ZoneInfo(TIMEZONE)

@@ -15,6 +15,7 @@ from ..._gpio import load_gpio
 
 
 class ST7920Display(Display):
+	# noinspection bad-return
 	def __init__(self, chip_select_pin: int = 8, serial_input_data_pin: int = 10, serial_clock_pin: int = 11, width: int = 128, height: int = 64) -> None:
 		self.chip_select_pin = chip_select_pin
 		self.serial_input_data_pin = serial_input_data_pin

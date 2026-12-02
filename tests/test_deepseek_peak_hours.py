@@ -1,7 +1,8 @@
-import pytest
-import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+import pytest
+import requests
 
 from raspberry_pi_tools.deepseek_peak_hours.service import DeepSeekPeakHours, is_peak_time
 
@@ -58,6 +59,7 @@ class FakeGPIO:
 	BCM = "BCM"
 	OUT = "OUT"
 
+	# noinspection bad-return
 	def __init__(self) -> None:
 		self.outputs: list[tuple[int, bool]] = []
 		self.cleaned_up = False
@@ -79,6 +81,7 @@ class FakeGPIO:
 
 
 class FakeResponse:
+	# noinspection bad-return
 	def __init__(self, payload: object) -> None:
 		self.payload = payload
 

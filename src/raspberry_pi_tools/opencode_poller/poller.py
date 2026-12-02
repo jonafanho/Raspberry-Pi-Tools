@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
-import requests
 import sys
 import time
 from collections import Counter
 from typing import Any
+
+import requests
 
 from .display import ConsoleDisplay, Display, DisplayState
 
@@ -19,6 +20,7 @@ MAX_MESSAGE_PAGES = 20
 
 
 class OpenCodePoller:
+	# noinspection bad-return
 	def __init__(self, base_url: str = DEFAULT_BASE_URL, polling_interval: float = DEFAULT_POLLING_INTERVAL, request_timeout: float = DEFAULT_REQUEST_TIMEOUT, display: Display | None = None) -> None:
 		self.base_url = base_url.rstrip("/")
 		self.polling_interval = polling_interval

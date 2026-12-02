@@ -12,7 +12,9 @@ A small collection of Python automation tools.
 ## Requirements
 
 - Python 3.10 or newer.
-- Raspberry Pi OS for `deepseek-peak-hours` (it needs `RPi.GPIO` and physical GPIO access).
+- Raspberry Pi OS for `deepseek-peak-hours` to drive real hardware (`RPi.GPIO`
+  plus physical GPIO access). Everywhere else the tool runs with a simulated
+  GPIO that ignores hardware calls.
 - A running OpenCode server for `opencode-poller`.
 
 ## Setup
@@ -27,7 +29,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 # On a Raspberry Pi:
 python -m pip install -e ".[pi,dev]"
 
-# On any other machine (GPIO tool not usable):
+# On any other machine (uses simulated GPIO):
 python -m pip install -e ".[dev]"
 ```
 
@@ -46,6 +48,10 @@ The pin is high during peak hours and low otherwise. Holiday data comes from
 `https://holiday.ailcc.com`, is cached per year, and failed requests are retried
 at most every 10 minutes. Change `GPIO_PIN`, `TIMEZONE`, or `PEAK_WINDOWS` in
 `src/raspberry_pi_tools/deepseek_peak_hours/service.py` if needed.
+
+Without `RPi.GPIO` (for example on a PC), the tool logs a warning at startup and
+uses a simulated GPIO: pin writes are ignored, but the polling, holiday lookup,
+and logging still run so you can debug the logic.
 
 Example systemd unit (`/etc/systemd/system/deepseek-peak-hours.service`):
 
@@ -151,6 +157,7 @@ Project layout:
 └── tests/
     ├── test_deepseek_peak_hours.py
     ├── test_display.py
+    ├── test_gpio.py
     └── test_opencode_poller.py
 ```
 

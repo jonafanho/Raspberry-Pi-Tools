@@ -1,5 +1,6 @@
-import pytest
 from collections import Counter
+
+import pytest
 
 from raspberry_pi_tools.opencode_poller import OpenCodePoller
 from raspberry_pi_tools.opencode_poller.display import Display, DisplayState
@@ -57,6 +58,7 @@ def test_tally_tools_does_not_count_text_parts() -> None:
 
 
 class FakeResponse:
+	# noinspection bad-return
 	def __init__(self, payload: dict) -> None:
 		self.payload = payload
 
@@ -68,6 +70,7 @@ class FakeResponse:
 
 
 class FakeSession:
+	# noinspection bad-return
 	def __init__(self, payloads: list[dict]) -> None:
 		self.payloads = payloads
 		self.urls: list[str] = []
@@ -78,6 +81,7 @@ class FakeSession:
 
 
 class FakeDisplay(Display):
+	# noinspection bad-return
 	def __init__(self) -> None:
 		self.states: list[DisplayState] = []
 		self.closed = False

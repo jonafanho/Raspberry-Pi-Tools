@@ -1,5 +1,6 @@
-import pytest
 from collections import Counter
+
+import pytest
 
 from raspberry_pi_tools.opencode_poller.display import ConsoleDisplay, Display, DisplayState
 
