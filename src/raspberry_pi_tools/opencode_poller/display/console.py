@@ -12,8 +12,8 @@ class ConsoleDisplay(Display):
 	def update(self, state: DisplayState) -> None:
 		self._clear_console()
 		print(f"{state.title}\n")
-		if state.text:
-			print(f"{state.text}\n")
+		for message in state.messages:
+			print(f"{message}\n")
 		summary = self._format_counts(state.tool_counts)
 		if summary:
 			print(f"{summary}\n")

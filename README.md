@@ -7,7 +7,7 @@ A small collection of Python automation tools.
 | Command               | Description                                                                                                                                 |
 |-----------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
 | `deepseek-peak-hours` | Drives a GPIO pin high while DeepSeek peak hours are active in Hong Kong (weekdays 09:00–12:00 and 14:00–18:00, excluding public holidays). |
-| `opencode-poller`     | Polls a local OpenCode server and publishes the latest assistant text and tool counts to a `Display` (console by default).                  |
+| `opencode-poller`     | Polls a local OpenCode server and publishes the latest assistant messages and tool counts to a `Display` (console by default).              |
 
 ## Requirements
 
@@ -75,7 +75,7 @@ WantedBy = multi-user.target
 ## `opencode-poller`
 
 ```bash
-opencode-poller --base-url http://localhost:4096 --interval 1
+opencode-poller --base-url http://localhost:4096 --interval 1 --message-limit 3
 # or
 python -m raspberry_pi_tools.opencode_poller
 ```
@@ -89,8 +89,9 @@ export OPENCODE_PASSWORD=your-password
 
 `PASSWORD` is still accepted as a fallback for `OPENCODE_PASSWORD`. If no
 password is set, requests are sent without authentication. The poller shows the
-first session returned by the server and walks up to 20 pages of assistant
-messages per poll.
+first session returned by the server. It walks the assistant message pages until
+it has `--message-limit` messages (three by default) or reaches the end, with a
+safety cap of 20 pages per poll.
 
 ## Displays
 
@@ -111,8 +112,10 @@ OpenCodePoller(display=ST7920Display(chip_select_pin=8, serial_input_data_pin=10
 
 `display/st7920.py` is a scaffold: the GPIO pins are configured, but the panel
 initialisation and the actual text/font rendering are left as TODOs.
-`DisplayState` carries `title`, `text`, and `tool_counts`, so different display
-classes can format the same data differently.
+`DisplayState` carries `title`, `messages`, and `tool_counts`; `messages` is an
+empty list when there is nothing to show and otherwise holds at most
+`message_limit` newest messages, so different display classes can format the
+same data differently.
 
 ## Running both tools
 

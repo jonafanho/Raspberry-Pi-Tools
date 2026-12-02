@@ -32,10 +32,7 @@ class ST7920Display(Display):
 	# TODO: send the ST7920 reset/initialisation sequence here.
 
 	def update(self, state: DisplayState) -> None:
-		raise NotImplementedError(
-			"ST7920 rendering is not implemented yet. Draw state.title, "
-			"state.text, and state.tool_counts here using the panel command set."
-		)
+		raise NotImplementedError("ST7920 rendering is not implemented yet. Draw state.title, state.messages, and state.tool_counts here using the panel command set.")
 
 	def close(self) -> None:
 		self.gpio.cleanup([self.chip_select_pin, self.serial_input_data_pin, self.serial_clock_pin])

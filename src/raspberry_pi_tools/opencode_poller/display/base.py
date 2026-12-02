@@ -12,7 +12,7 @@ class DisplayState:
 	"""Everything a display needs in order to render the current poll result."""
 
 	title: str
-	text: str | None = None
+	messages: list[str] = field(default_factory=list)
 	tool_counts: Mapping[str, int] = field(default_factory=dict)
 
 
