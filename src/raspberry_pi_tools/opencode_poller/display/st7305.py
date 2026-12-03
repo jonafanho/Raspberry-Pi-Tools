@@ -23,9 +23,8 @@ Wiring (BCM pin numbers, 4-wire SPI)::
     RST   -> GPIO27 (physical pin 13)
     TE    -> not connected
 
-Hardware SPI is used when ``spidev`` is installed and the SPI bus is enabled.
-Otherwise the driver falls back to bit-banging the same pins through
-``RPi.GPIO``, which is slower but works without enabling SPI.
+Hardware SPI through ``spidev`` is required.  If the SPI bus is unavailable the
+driver raises an error instead of silently falling back to bit-banging.
 """
 
 from __future__ import annotations
@@ -47,6 +46,45 @@ MARGIN = 8
 FONT_WIDTH = 5
 FONT_HEIGHT = 7
 FONT_ADVANCE = FONT_WIDTH + 1
+
+# Raspberry Pi SPI hardware chip-select pins (BCM) for bus/device pairs.
+_RPI_HARDWARE_CS = {
+	0: {0: 8, 1: 7},
+	1: {0: 18, 1: 17},
+}
+
+_SPI_HELP = (
+	"{reason}. Enable the Raspberry Pi SPI bus and reboot: "
+	"`sudo raspi-config nonint do_spi 0` (or add `dtparam=spi=on` to "
+	"/boot/firmware/config.txt), then check that `ls /dev/spidev*` shows "
+	"/dev/spidev0.0. Add your user to the spi group with "
+	"`sudo usermod -aG spi $USER` and log in again."
+)
+
+# Vendor (Waveshare ESP32-S3-RLCD-4.2) sequence, as used by ESPHome's
+# WAVESHARE-400X300 model.  This is the sequence proven on the 4.2" panel.
+_WAVESHARE_INIT = (
+	(0xD6, b"\x17\x02", 0.0),  # NVM load control
+	(0xD1, b"\x01", 0.0),  # booster enable
+	(0xC0, b"\x11\x04", 0.0),  # gate voltage
+	(0xC1, b"\x69\x69\x69\x69", 0.0),  # VSHP
+	(0xC2, b"\x19\x19\x19\x19", 0.0),  # VSLP
+	(0xC4, b"\x4b\x4b\x4b\x4b", 0.0),  # VSHN
+	(0xC5, b"\x19\x19\x19\x19", 0.0),  # VSLN
+	(0xD8, b"\x80\xe9", 0.0),  # oscillator
+	(0xB2, b"\x02", 0.0),  # frame rate
+	(0xB3, b"\xe5\xf6\x05\x46\x77\x77\x77\x77\x76\x45", 0.0),  # HPM gate EQ
+	(0xB4, b"\x05\x46\x77\x77\x77\x77\x76\x45", 0.0),  # LPM gate EQ
+	(0x62, b"\x32\x03\x1f", 0.0),  # gate timing
+	(0xB7, b"\x13", 0.0),  # source EQ
+	(0xB0, b"\x64", 0.0),  # gate line setting: 400 lines
+	(0x11, b"", 0.200),  # sleep out
+	(0xC9, b"\x00", 0.0),  # source voltage select
+	(0x36, b"\x48", 0.0),  # MADCTL: MX=1, DO=1
+	(0x3A, b"\x11", 0.0),  # 1-bit data, 3 bytes per 24-pixel block
+	(0xB9, b"\x20", 0.0),  # gamma: mono
+	(0xB8, b"\x29", 0.0),  # panel setting
+)
 
 # Classic 5x7 ASCII font (0x20-0x7E).  Each glyph is five column bytes; bit 0
 # is the top row.  From the Adafruit GFX "classic" font, Copyright (c) Adafruit
@@ -123,13 +161,13 @@ class ST7305Display(Display):
 		self.row_start = row_start
 
 		if portrait:
-			if width % 4 or height % 2:
-				raise ValueError("portrait ST7305 panels need a width divisible by 4 and a height divisible by 2")
+			if width % 12 or height % 2:
+				raise ValueError("portrait ST7305 panels need a width divisible by 12 and a height divisible by 2")
 			columns = width // 12
 			rows = height // 2
 		else:
-			if width % 2 or height % 4:
-				raise ValueError("landscape ST7305 panels need a width divisible by 2 and a height divisible by 4")
+			if width % 2 or height % 12:
+				raise ValueError("landscape ST7305 panels need a width divisible by 2 and a height divisible by 12")
 			columns = height // 12
 			rows = width // 2
 		if columns < 1 or rows < 1:
@@ -137,11 +175,11 @@ class ST7305Display(Display):
 
 		self.column_end = column_end if column_end is not None else column_start + columns - 1
 		self.row_end = row_end if row_end is not None else row_start + rows - 1
-		for name, value in (("column_start", self.column_start), ("column_end", self.column_end), ("row_start", self.row_start), ("row_end", self.row_end)):
+		for name, value in (("column_start", self.column_start), ("column_end", self.column_end), ("row_start", self.row_start), ("row_end", self.row_end),):
 			if not 0 <= value <= 0xFF:
 				raise ValueError(f"{name} must fit in one byte")
 
-		self._buffer = bytearray(b"\xff" * (width * height // 8))
+		self._buffer = bytearray(width * height // 8)
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -153,8 +191,6 @@ class ST7305Display(Display):
 		self._open_spi(spi_bus, spi_device, spi_speed_hz)
 		if self._manual_cs:
 			self._output_pins.append(self.cs_pin)
-		if self._spi is None:
-			self._output_pins.extend((self.sclk_pin, self.mosi_pin))
 
 		for pin in self._output_pins:
 			self.gpio.setup(pin, self.gpio.OUT)
@@ -163,18 +199,19 @@ class ST7305Display(Display):
 		self.gpio.output(self.dc_pin, 1)
 		self.gpio.output(self.reset_pin, 1)
 
+		self._fill_background()
 		self._reset()
 		self._send_init_sequence()
 		self._flush()
 
 	def _open_spi(self, bus: int | None, device: int, speed_hz: int) -> None:
 		if bus is None:
+			# Used by tests: no SPI device is opened and writes are discarded.
 			return
 		try:
 			import spidev
-		except ImportError:
-			LOGGER.warning("spidev is unavailable; falling back to bit-banged SPI.")
-			return
+		except ImportError as e:
+			raise RuntimeError(_SPI_HELP.format(reason="spidev is not installed")) from e
 
 		spi = None
 		try:
@@ -182,52 +219,41 @@ class ST7305Display(Display):
 			spi.open(bus, device)
 			spi.max_speed_hz = speed_hz
 			spi.mode = 0
-			# Keep CS under our control so a command and its data can share one
-			# chip-select pulse.
-			try:
-				spi.no_cs = True
-			except (AttributeError, OSError):
+			hardware_cs_pin = _RPI_HARDWARE_CS.get(bus, {}).get(device)
+			if hardware_cs_pin == self.cs_pin:
+				# CE0/CE1 already drive this pin, so let the SPI controller toggle it.
 				self._manual_cs = False
+			else:
+				try:
+					# Keep CS under our control so a command and its data can
+					# share one chip-select pulse.
+					spi.no_cs = True
+				except (AttributeError, OSError) as e:
+					spi.close()
+					raise RuntimeError(_SPI_HELP.format(reason=f"SPI chip select {self.cs_pin} is not a hardware CS pin and no_cs is unavailable ({e})")) from e
+				self._manual_cs = True
 			self._spi = spi
+			LOGGER.info("ST7305 SPI ready: bus %s device %s, %s CS, %.1f MHz", bus, device, "GPIO" if self._manual_cs else "hardware", speed_hz / 1_000_000)
 		except (OSError, ValueError) as e:
 			if spi is not None:
 				spi.close()
-			LOGGER.warning("Could not open SPI bus %s.%s (%s); falling back to bit-banged SPI.", bus, device, e)
+			raise RuntimeError(_SPI_HELP.format(reason=f"could not open /dev/spidev{bus}.{device} ({e})")) from e
 
 	def _reset(self) -> None:
-		self.gpio.output(self.reset_pin, 0)
-		time.sleep(0.010)
+		# Match the vendor/ESPHome reset: high 50 ms, low 20 ms, then settle.
 		self.gpio.output(self.reset_pin, 1)
-		time.sleep(0.010)
+		time.sleep(0.050)
+		self.gpio.output(self.reset_pin, 0)
+		time.sleep(0.020)
+		self.gpio.output(self.reset_pin, 1)
+		time.sleep(0.050)
 
 	def _send_init_sequence(self) -> None:
-		commands = (
-			(0xD6, b"\x17\x02"),  # NVM load control
-			(0xD1, b"\x01"),  # booster enable
-			(0xC0, b"\x11\x04"),  # gate voltage
-			(0xC1, b"\x69\x69\x69\x69"),  # VSHP
-			(0xC2, b"\x19\x19\x19\x19"),  # VSLP
-			(0xC4, b"\x4b\x4b\x4b\x4b"),  # VSHN
-			(0xC5, b"\x19\x19\x19\x19"),  # VSLN
-			(0xD8, b"\x80\xe9"),  # oscillator
-			(0xB2, b"\x02"),  # frame rate
-			(0xB3, b"\xe5\xf6\x05\x46\x77\x77\x77\x77\x76\x45"),  # HPM gate EQ
-			(0xB4, b"\x05\x46\x77\x77\x77\x77\x76\x45"),  # LPM gate EQ
-			(0x62, b"\x32\x03\x1f"),  # gate timing
-			(0xB7, b"\x13"),  # source EQ
-			(0xB0, b"\x64"),  # gate line setting: 400 lines
-			(0x11, b""),  # sleep out
-		)
-		for command, data in commands:
+		for command, data, delay in _WAVESHARE_INIT:
 			self._send(command, data)
-			if command == 0x11:
-				time.sleep(0.200)
+			if delay:
+				time.sleep(delay)
 
-		self._send(0xC9, b"\x00")  # source voltage select
-		self._send(0x36, b"\x48")  # MADCTL: MX=1, DO=1
-		self._send(0x3A, b"\x11")  # 1-bit data, 3 bytes per 24-pixel block
-		self._send(0xB9, b"\x20")  # gamma: mono
-		self._send(0xB8, b"\x29")  # panel setting
 		self._send(0x21)  # display inversion on (set bit = white)
 		self._send(0x2A, bytes((self.column_start, self.column_end)))
 		self._send(0x2B, bytes((self.row_start, self.row_end)))
@@ -235,6 +261,7 @@ class ST7305Display(Display):
 		self._send(0xD0, b"\xff")  # auto power down
 		self._send(0x38)  # high power mode
 		self._send(0x29)  # display on
+		LOGGER.info("ST7305 initialised: %dx%d %s, columns 0x%02X-0x%02X, rows 0x%02X-0x%02X", self.width, self.height, "portrait" if self.portrait else "landscape", self.column_start, self.column_end, self.row_start, self.row_end)
 
 	def _send(self, command: int, data: bytes = b"") -> None:
 		self._cs(False)
@@ -253,25 +280,36 @@ class ST7305Display(Display):
 		self.gpio.output(self.dc_pin, 1 if data else 0)
 
 	def _write_bytes(self, data: bytes) -> None:
-		if self._spi is not None:
-			writebytes2 = getattr(self._spi, "writebytes2", None)
-			if writebytes2 is not None:
-				writebytes2(data)
-			else:
-				self._spi.writebytes(list(data))
+		if self._spi is None:
+			# No SPI device (tests): discard the bytes.
 			return
-
-		clock = self.gpio.output
-		for value in data:
-			for bit in range(7, -1, -1):
-				clock(self.mosi_pin, (value >> bit) & 1)
-				clock(self.sclk_pin, 1)
-				clock(self.sclk_pin, 0)
+		writebytes2 = getattr(self._spi, "writebytes2", None)
+		if writebytes2 is not None:
+			writebytes2(data)
+		else:
+			# Older spidev builds cap a single write at 4096 bytes.
+			for start in range(0, len(data), 4096):
+				self._spi.writebytes(list(data[start: start + 4096]))
 
 	def _flush(self) -> None:
-		self._send(0x2A, bytes((self.column_start, self.column_end)))
-		self._send(0x2B, bytes((self.row_start, self.row_end)))
-		self._send(0x2C, bytes(self._buffer))
+		# Write the frame in whole row-address chunks that fit in one SPI
+		# transfer.  Re-setting the window for each chunk keeps the write
+		# correct even when the SPI controller toggles chip select between
+		# chunks (as it does with hardware CE0/CE1).
+		bytes_per_row = self.width // 4 if self.portrait else self.height // 4
+		total_rows = len(self._buffer) // bytes_per_row
+		rows_per_chunk = max(1, 4096 // max(1, bytes_per_row))
+		for offset in range(0, total_rows, rows_per_chunk):
+			count = min(rows_per_chunk, total_rows - offset)
+			start = offset * bytes_per_row
+			end = start + count * bytes_per_row
+			self._send(0x2A, bytes((self.column_start, self.column_end)))
+			self._send(0x2B, bytes((self.row_start + offset, self.row_start + offset + count - 1)))
+			self._send(0x2C, bytes(self._buffer[start:end]))
+
+	def _fill_background(self) -> None:
+		# Inversion is on, so a set bit is white.
+		self._buffer[:] = b"\xff" * len(self._buffer)
 
 	def _set_pixel(self, x: int, y: int, color: int) -> None:
 		if not (0 <= x < self.width and 0 <= y < self.height):
@@ -344,16 +382,7 @@ class ST7305Display(Display):
 				lines.append(current)
 		return lines
 
-	def _draw_wrapped_text(
-		self,
-		x: int,
-		y: int,
-		text: str,
-		scale: int,
-		color: int,
-		max_lines: int | None = None,
-		max_y: int | None = None,
-	) -> int:
+	def _draw_wrapped_text(self, x: int, y: int, text: str, scale: int, color: int, max_lines: int | None = None, max_y: int | None = None) -> int:
 		max_characters = max(1, (self.width - 2 * MARGIN) // (FONT_ADVANCE * scale))
 		lines = self._wrap_text(text, max_characters)
 		if max_lines is not None and len(lines) > max_lines:
@@ -373,7 +402,7 @@ class ST7305Display(Display):
 		return y
 
 	def _render(self, state: DisplayState) -> None:
-		self._buffer[:] = b"\xff" * len(self._buffer)
+		self._fill_background()
 
 		y = self._draw_wrapped_text(MARGIN, MARGIN, state.title, scale=3, color=BLACK, max_lines=2)
 		y += 4
@@ -404,9 +433,7 @@ class ST7305Display(Display):
 
 	@staticmethod
 	def _format_counts(tool_counts: Mapping[str, int]) -> str:
-		return " ".join(
-			f"({key.replace('_', ' ').title()} x{value})" for key, value in tool_counts.items() if value > 0
-		)
+		return " ".join(f"({key.replace('_', ' ').title()} x{value})" for key, value in tool_counts.items() if value > 0)
 
 	def close(self) -> None:
 		if self._spi is not None:

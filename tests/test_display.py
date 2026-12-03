@@ -8,7 +8,7 @@ from raspberry_pi_tools.opencode_poller.display.st7305 import BLACK, ST7305Displ
 
 
 def make_display(**keyword_arguments: object) -> ST7305Display:
-	# SimulatedGPIO plus bit-banged SPI keeps the test off the real hardware.
+	# SimulatedGPIO plus no SPI device keeps the test off the real hardware.
 	return ST7305Display(gpio=SimulatedGPIO(), spi_bus=None, **keyword_arguments)
 
 

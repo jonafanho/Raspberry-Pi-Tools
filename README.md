@@ -112,16 +112,27 @@ controller. Wire it for 4-wire SPI:
 | DC    | GPIO25             | 22            |
 | RST   | GPIO27             | 13            |
 
-Enable the SPI bus (for example with `sudo raspi-config`, or `dtparam=spi=on`
-in `/boot/firmware/config.txt`) to use hardware SPI through `spidev`. If
-`spidev` or the SPI device is unavailable, the driver falls back to
-bit-banged SPI on the same pins. Run the poller on the panel with:
+Enable the SPI bus before running the poller. On Raspberry Pi OS:
+
+```bash
+sudo raspi-config nonint do_spi 0   # 0 enables SPI
+sudo usermod -aG spi "$USER"        # allow access to /dev/spidev*
+sudo reboot
+ls -l /dev/spidev*                  # must list /dev/spidev0.0
+```
+
+Alternatively add `dtparam=spi=on` to `/boot/firmware/config.txt` and reboot.
+The driver requires hardware SPI through `spidev`; if `/dev/spidev0.0` is
+missing it raises an error with the commands above instead of silently
+bit-banging. The wiring above is the default, so the panel is selected with:
 
 ```bash
 opencode-poller --display st7305
-# Different wiring or landscape orientation:
-opencode-poller --display st7305 --dc-pin 24 --reset-pin 23 --landscape
 ```
+
+If you rewire the panel, adjust the pin defaults in `ST7305Display` (or pass
+`cs_pin`, `dc_pin`, `reset_pin`, `sclk_pin`, `mosi_pin`, `spi_bus`,
+`spi_device`, and `spi_speed_hz` when constructing it directly).
 
 Or construct it directly:
 
@@ -136,9 +147,7 @@ OpenCodePoller(display=display).run()
 The driver contains a built-in 5x7 font and lays out the session title, the
 newest assistant messages, and the tool counts. It clears the panel to white
 and draws black text. The init sequence enables display inversion (command
-`0x21`), so a set frame-memory bit is white. If your module shows white text
-on a black background instead, remove that command from
-`_send_init_sequence()`.
+`0x21`), so a set frame-memory bit is white.
 
 `DisplayState` carries `title`, `messages`, and `tool_counts`; `messages` is an
 empty list when there is nothing to show and otherwise holds at most
