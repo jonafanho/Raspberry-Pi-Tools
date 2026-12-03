@@ -99,19 +99,47 @@ safety cap of 20 pages per poll.
 `opencode_poller/display/base.py`. It calls `update(state)` when the polled
 state changes and `close()` on shutdown. `ConsoleDisplay` is the default.
 
-To add hardware, create a sibling module under `display/`, subclass `Display`,
-and implement `update()`. Each implementation owns its own layout, positioning,
-and font choices:
+`ST7305Display` drives a 300x400 black/white reflective TFT using the ST7305
+controller. Wire it for 4-wire SPI:
+
+| Panel | Raspberry Pi (BCM) | Physical pin  |
+|-------|--------------------|---------------|
+| VCC   | 3.3V               | 1 or 17       |
+| GND   | GND                | 6, 9, 14, ... |
+| DIN   | GPIO10 (MOSI)      | 19            |
+| CLK   | GPIO11 (SCLK)      | 23            |
+| CS    | GPIO8 (CE0)        | 24            |
+| DC    | GPIO25             | 22            |
+| RST   | GPIO27             | 13            |
+
+Enable the SPI bus (for example with `sudo raspi-config`, or `dtparam=spi=on`
+in `/boot/firmware/config.txt`) to use hardware SPI through `spidev`. If
+`spidev` or the SPI device is unavailable, the driver falls back to
+bit-banged SPI on the same pins. Run the poller on the panel with:
+
+```bash
+opencode-poller --display st7305
+# Different wiring or landscape orientation:
+opencode-poller --display st7305 --dc-pin 24 --reset-pin 23 --landscape
+```
+
+Or construct it directly:
 
 ```python
 from raspberry_pi_tools.opencode_poller import OpenCodePoller
-from raspberry_pi_tools.opencode_poller.display.st7920 import ST7920Display
+from raspberry_pi_tools.opencode_poller.display.st7305 import ST7305Display
 
-OpenCodePoller(display=ST7920Display(chip_select_pin=8, serial_input_data_pin=10, serial_clock_pin=11)).run()
+display = ST7305Display(cs_pin=8, dc_pin=25, reset_pin=27)
+OpenCodePoller(display=display).run()
 ```
 
-`display/st7920.py` is a scaffold: the GPIO pins are configured, but the panel
-initialisation and the actual text/font rendering are left as TODOs.
+The driver contains a built-in 5x7 font and lays out the session title, the
+newest assistant messages, and the tool counts. It clears the panel to white
+and draws black text. The init sequence enables display inversion (command
+`0x21`), so a set frame-memory bit is white. If your module shows white text
+on a black background instead, remove that command from
+`_send_init_sequence()`.
+
 `DisplayState` carries `title`, `messages`, and `tool_counts`; `messages` is an
 empty list when there is nothing to show and otherwise holds at most
 `message_limit` newest messages, so different display classes can format the
@@ -156,7 +184,7 @@ Project layout:
 │               ├── __init__.py
 │               ├── base.py
 │               ├── console.py
-│               └── st7920.py
+│               └── st7305.py
 └── tests/
     ├── test_deepseek_peak_hours.py
     ├── test_display.py

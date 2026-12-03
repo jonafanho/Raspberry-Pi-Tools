@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # RPi.GPIO only builds/works on a Raspberry Pi, so keep it out of the default install.
-pi = ["RPi.GPIO>=0.7.1; sys_platform == 'linux'"]
+pi = ["RPi.GPIO>=0.7.1; sys_platform == 'linux'", "spidev>=3.6; sys_platform == 'linux'"]
 dev = ["build>=1.2", "pytest>=8.0", "ruff>=0.9"]
 
 [project.scripts]

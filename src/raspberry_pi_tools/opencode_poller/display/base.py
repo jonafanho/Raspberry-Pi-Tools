@@ -20,7 +20,7 @@ class Display(ABC):
 	"""Abstract output device.
 
 	Implementations live in sibling modules (for example ``console`` or
-	``st7920``) and decide both how to talk to the hardware and how to lay out
+	``st7305``) and decide both how to talk to the hardware and how to lay out
 	the text. The poller only calls :meth:`update` when the state changes.
 	"""
 
