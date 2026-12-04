@@ -16,6 +16,7 @@ A small collection of Python automation tools.
   plus physical GPIO access). Everywhere else the tool runs with a simulated
   GPIO that ignores hardware calls.
 - A running OpenCode server for `opencode-poller`.
+- Pillow for the ST7305 display (installed by the `pi` extra).
 
 ## Setup
 
@@ -99,8 +100,8 @@ safety cap of 20 pages per poll.
 `opencode_poller/display/base.py`. It calls `update(state)` when the polled
 state changes and `close()` on shutdown. `ConsoleDisplay` is the default.
 
-`ST7305Display` drives a 300x400 black/white reflective TFT using the ST7305
-controller. Wire it for 4-wire SPI:
+`ST7305Display` drives a 400x300 black/white reflective TFT in landscape
+orientation using the ST7305 controller. Wire it for 4-wire SPI:
 
 | Panel | Raspberry Pi (BCM) | Physical pin  |
 |-------|--------------------|---------------|
@@ -134,6 +135,9 @@ If you rewire the panel, adjust the pin defaults in `ST7305Display` (or pass
 `cs_pin`, `dc_pin`, `reset_pin`, `sclk_pin`, `mosi_pin`, `spi_bus`,
 `spi_device`, and `spi_speed_hz` when constructing it directly).
 
+The display defaults to landscape (`width=400, height=300, portrait=False`).
+For a portrait panel, construct it with `width=300, height=400, portrait=True`.
+
 Or construct it directly:
 
 ```python
@@ -144,7 +148,7 @@ display = ST7305Display(cs_pin=8, dc_pin=25, reset_pin=27)
 OpenCodePoller(display=display).run()
 ```
 
-The driver contains a built-in 5x7 font and lays out the session title, the
+The driver renders text with Pillow using the bundled Inter font (`display/font`, SIL Open Font License 1.1). It lays out the session title, the
 newest assistant messages, and the tool counts. It clears the panel to white
 and draws black text. The init sequence enables display inversion (command
 `0x21`), so a set frame-memory bit is white.
@@ -193,7 +197,11 @@ Project layout:
 │               ├── __init__.py
 │               ├── base.py
 │               ├── console.py
-│               └── st7305.py
+│               ├── st7305.py
+│               └── font/
+│                   ├── Inter-Regular.ttf
+│                   ├── Inter-SemiBold.ttf
+│                   └── OFL.txt
 └── tests/
     ├── test_deepseek_peak_hours.py
     ├── test_display.py

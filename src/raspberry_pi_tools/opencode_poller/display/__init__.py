@@ -7,7 +7,7 @@ directly instead::
 	from raspberry_pi_tools.opencode_poller.display.st7305 import ST7305Display
 """
 
-from .base import Display, DisplayState
+from .base import Display, DisplayState, format_counts
 from .console import ConsoleDisplay
 
-__all__ = ["ConsoleDisplay", "Display", "DisplayState"]
+__all__ = ["ConsoleDisplay", "Display", "DisplayState", "format_counts"]

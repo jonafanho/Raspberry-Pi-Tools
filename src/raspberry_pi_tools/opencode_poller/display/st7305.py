@@ -1,16 +1,18 @@
-"""ST7305 300x400 monochrome reflective TFT display.
+"""ST7305 400x300 landscape monochrome reflective TFT display.
 
-The ST7305 is a 1-bit-per-pixel controller.  Its frame memory is arranged in
-12-column x 2-row blocks (three bytes per address), which is why the pixel
-packing below does not look like a normal linear framebuffer.  This driver
-follows the panel layout used by the 300x400 ST7305/ST7306 modules::
+The panel defaults to landscape. Pass ``width=300, height=400, portrait=True``
+for a portrait panel.
+
+The ST7305 is a 1-bit-per-pixel controller. Its frame memory is arranged in
+12-column x 2-row blocks (three bytes per address), so the packed framebuffer
+is not a normal linear bitmap::
 
     index = (y // 2) * (width // 4) + (x // 4)
     bit   = 7 - (((x % 4) * 2) + (y % 2))
 
 The init sequence enables display inversion (command 0x21), so a set bit is
-white and a clear bit is black.  The buffer starts white and text is drawn by
-clearing bits.
+white and a clear bit is black. Pillow draws black text on a white canvas;
+packing maps white pixels to set bits and black pixels to clear bits.
 
 Wiring (BCM pin numbers, 4-wire SPI)::
 
@@ -23,7 +25,7 @@ Wiring (BCM pin numbers, 4-wire SPI)::
     RST   -> GPIO27 (physical pin 13)
     TE    -> not connected
 
-Hardware SPI through ``spidev`` is required.  If the SPI bus is unavailable the
+Hardware SPI through ``spidev`` is required. If the SPI bus is unavailable the
 driver raises an error instead of silently falling back to bit-banging.
 """
 
@@ -31,21 +33,26 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from .base import Display, DisplayState
+from PIL import Image, ImageDraw, ImageFont
+
+from .base import Display, DisplayState, format_counts
 from ..._gpio import load_gpio
 
 LOGGER = logging.getLogger(__name__)
 
 BLACK = 0
-WHITE = 1
+WHITE = 255
 
-MARGIN = 8
-FONT_WIDTH = 5
-FONT_HEIGHT = 7
-FONT_ADVANCE = FONT_WIDTH + 1
+MARGIN = 4
+# Pillow sizes are in pixels, so convert the point sizes at 96 DPI.
+TITLE_SIZE_PT = 12
+BODY_SIZE_PT = 8
+FONT_DPI = 96
+LINE_GAP = 0
+FONT_DIRECTORY = Path(__file__).with_name("font")
 
 # Raspberry Pi SPI hardware chip-select pins (BCM) for bus/device pairs.
 _RPI_HARDWARE_CS = {
@@ -62,7 +69,7 @@ _SPI_HELP = (
 )
 
 # Vendor (Waveshare ESP32-S3-RLCD-4.2) sequence, as used by ESPHome's
-# WAVESHARE-400X300 model.  This is the sequence proven on the 4.2" panel.
+# WAVESHARE-400X300 model. This is the sequence proven on the 4.2" panel.
 _WAVESHARE_INIT = (
 	(0xD6, b"\x17\x02", 0.0),  # NVM load control
 	(0xD1, b"\x01", 0.0),  # booster enable
@@ -86,46 +93,6 @@ _WAVESHARE_INIT = (
 	(0xB8, b"\x29", 0.0),  # panel setting
 )
 
-# Classic 5x7 ASCII font (0x20-0x7E).  Each glyph is five column bytes; bit 0
-# is the top row.  From the Adafruit GFX "classic" font, Copyright (c) Adafruit
-# Industries, BSD licence.
-_FONT = bytes.fromhex(
-	"""
-    00 00 00 00 00 00 00 5F 00 00 00 07 00 07 00
-    14 7F 14 7F 14 24 2A 7F 2A 12 23 13 08 64 62
-    36 49 56 20 50 00 08 07 03 00 00 1C 22 41 00
-    00 41 22 1C 00 2A 1C 7F 1C 2A 08 08 3E 08 08
-    00 80 70 30 00 08 08 08 08 08 00 00 60 60 00
-    20 10 08 04 02 3E 51 49 45 3E 00 42 7F 40 00
-    72 49 49 49 46 21 41 49 4D 33 18 14 12 7F 10
-    27 45 45 45 39 3C 4A 49 49 31 41 21 11 09 07
-    36 49 49 49 36 46 49 49 29 1E 00 00 14 00 00
-    00 40 34 00 00 00 08 14 22 41 14 14 14 14 14
-    00 41 22 14 08 02 01 59 09 06 3E 41 5D 59 4E
-    7C 12 11 12 7C 7F 49 49 49 36 3E 41 41 41 22
-    7F 41 41 41 3E 7F 49 49 49 41 7F 09 09 09 01
-    3E 41 41 51 73 7F 08 08 08 7F 00 41 7F 41 00
-    20 40 41 3F 01 7F 08 14 22 41 7F 40 40 40 40
-    7F 02 1C 02 7F 7F 04 08 10 7F 3E 41 41 41 3E
-    7F 09 09 09 06 3E 41 51 21 5E 7F 09 19 29 46
-    26 49 49 49 32 03 01 7F 01 03 3F 40 40 40 3F
-    1F 20 40 20 1F 3F 40 38 40 3F 63 14 08 14 63
-    03 04 78 04 03 61 59 49 4D 43 00 7F 41 41 41
-    02 04 08 10 20 00 41 41 41 7F 04 02 01 02 04
-    40 40 40 40 40 00 03 07 08 00 20 54 54 78 40
-    7F 28 44 44 38 38 44 44 44 28 38 44 44 28 7F
-    38 54 54 54 18 00 08 7E 09 02 18 A4 A4 9C 78
-    7F 08 04 04 78 00 44 7D 40 00 20 40 40 3D 00
-    7F 10 28 44 00 00 41 7F 40 00 7C 04 78 04 78
-    7C 08 04 04 78 38 44 44 44 38 FC 18 24 24 18
-    18 24 24 18 FC 7C 08 04 04 08 48 54 54 54 24
-    04 04 3F 44 24 3C 40 40 20 7C 1C 20 40 20 1C
-    3C 40 30 40 3C 44 28 10 28 44 4C 90 90 90 7C
-    44 64 54 4C 44 00 08 36 41 00 00 00 77 00 00
-    00 41 36 08 00 02 01 02 04 02
-    """
-)
-
 
 class ST7305Display(Display):
 	"""Render :class:`DisplayState` to a 300x400 ST7305 panel."""
@@ -137,9 +104,9 @@ class ST7305Display(Display):
 		reset_pin: int = 27,
 		sclk_pin: int = 11,
 		mosi_pin: int = 10,
-		width: int = 300,
-		height: int = 400,
-		portrait: bool = True,
+		width: int = 400,
+		height: int = 300,
+		portrait: bool = False,
 		column_start: int = 0x12,
 		column_end: int | None = None,
 		row_start: int = 0x00,
@@ -179,7 +146,9 @@ class ST7305Display(Display):
 			if not 0 <= value <= 0xFF:
 				raise ValueError(f"{name} must fit in one byte")
 
-		self._buffer = bytearray(width * height // 8)
+		self._title_font = self._load_font("Inter-SemiBold.ttf", TITLE_SIZE_PT)
+		self._body_font = self._load_font("Inter-Regular.ttf", BODY_SIZE_PT)
+		self._image = Image.new("1", (width, height), WHITE)
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -199,10 +168,14 @@ class ST7305Display(Display):
 		self.gpio.output(self.dc_pin, 1)
 		self.gpio.output(self.reset_pin, 1)
 
-		self._fill_background()
 		self._reset()
 		self._send_init_sequence()
 		self._flush()
+
+	@staticmethod
+	def _load_font(filename: str, size_pt: int) -> ImageFont.FreeTypeFont:
+		size_px = round(size_pt * FONT_DPI / 72)
+		return ImageFont.truetype(str(FONT_DIRECTORY / filename), size_px)
 
 	def _open_spi(self, bus: int | None, device: int, speed_hz: int) -> None:
 		if bus is None:
@@ -291,71 +264,43 @@ class ST7305Display(Display):
 			for start in range(0, len(data), 4096):
 				self._spi.writebytes(list(data[start: start + 4096]))
 
+	def _pack(self) -> bytes:
+		"""Convert the Pillow image to the ST7305's block-packed framebuffer."""
+		image = self._image if self.portrait else self._image.transpose(Image.Transpose.ROTATE_270)
+		width, height = image.size
+		pixels = image.load()
+		data = bytearray(width * height // 8)
+		for y in range(0, height, 2):
+			row = (y // 2) * (width // 4)
+			for x in range(0, width, 4):
+				value = 0
+				for dx in range(4):
+					for dy in range(2):
+						# Mode "1" pixels are 0 (black) or 255 (white).
+						value = (value << 1) | (1 if pixels[x + dx, y + dy] else 0)
+				data[row + x // 4] = value
+		return bytes(data)
+
 	def _flush(self) -> None:
 		# Write the frame in whole row-address chunks that fit in one SPI
-		# transfer.  Re-setting the window for each chunk keeps the write
+		# transfer. Re-setting the window for each chunk keeps the write
 		# correct even when the SPI controller toggles chip select between
 		# chunks (as it does with hardware CE0/CE1).
+		buffer = self._pack()
 		bytes_per_row = self.width // 4 if self.portrait else self.height // 4
-		total_rows = len(self._buffer) // bytes_per_row
-		rows_per_chunk = max(1, 4096 // max(1, bytes_per_row))
+		total_rows = len(buffer) // bytes_per_row
+		rows_per_chunk = max(1, 4096 // bytes_per_row)
 		for offset in range(0, total_rows, rows_per_chunk):
 			count = min(rows_per_chunk, total_rows - offset)
 			start = offset * bytes_per_row
 			end = start + count * bytes_per_row
 			self._send(0x2A, bytes((self.column_start, self.column_end)))
 			self._send(0x2B, bytes((self.row_start + offset, self.row_start + offset + count - 1)))
-			self._send(0x2C, bytes(self._buffer[start:end]))
-
-	def _fill_background(self) -> None:
-		# Inversion is on, so a set bit is white.
-		self._buffer[:] = b"\xff" * len(self._buffer)
-
-	def _set_pixel(self, x: int, y: int, color: int) -> None:
-		if not (0 <= x < self.width and 0 <= y < self.height):
-			return
-
-		if self.portrait:
-			index = (y >> 1) * (self.width // 4) + (x >> 2)
-			bit = 7 - (((x & 3) << 1) | (y & 1))
-		else:
-			inverted_y = self.height - 1 - y
-			index = (x >> 1) * (self.height // 4) + (inverted_y >> 2)
-			bit = 7 - (((inverted_y & 3) << 1) | (x & 1))
-
-		mask = 1 << bit
-		if color == WHITE:
-			self._buffer[index] |= mask
-		else:
-			self._buffer[index] &= ~mask & 0xFF
-
-	def _fill_rect(self, x: int, y: int, width: int, height: int, color: int) -> None:
-		for pixel_y in range(y, y + height):
-			for pixel_x in range(x, x + width):
-				self._set_pixel(pixel_x, pixel_y, color)
-
-	def _draw_char(self, x: int, y: int, character: str, scale: int, color: int) -> None:
-		code = ord(character)
-		if not 0x20 <= code <= 0x7E:
-			code = ord("?")
-		offset = (code - 0x20) * FONT_WIDTH
-		for column in range(FONT_WIDTH):
-			bits = _FONT[offset + column]
-			for row in range(FONT_HEIGHT):
-				if bits & (1 << row):
-					self._fill_rect(x + column * scale, y + row * scale, scale, scale, color)
-
-	def _draw_line(self, x: int, y: int, text: str, scale: int, color: int) -> None:
-		for character in text:
-			self._draw_char(x, y, character, scale, color)
-			x += FONT_ADVANCE * scale
+			self._send(0x2C, buffer[start:end])
 
 	@staticmethod
-	def _line_height(scale: int) -> int:
-		return FONT_HEIGHT * scale + 3
-
-	@staticmethod
-	def _wrap_text(text: str, max_characters: int) -> list[str]:
+	def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
+		"""Wrap text to ``max_width`` pixels, splitting words that are too long."""
 		lines: list[str] = []
 		for paragraph in text.splitlines() or [""]:
 			words = paragraph.split()
@@ -363,77 +308,84 @@ class ST7305Display(Display):
 				lines.append("")
 				continue
 
-			current = ""
+			line = ""
 			for word in words:
-				while len(word) > max_characters:
-					if current:
-						lines.append(current)
-						current = ""
-					lines.append(word[:max_characters])
-					word = word[max_characters:]
-				candidate = word if not current else f"{current} {word}"
-				if len(candidate) <= max_characters:
-					current = candidate
-				else:
-					if current:
-						lines.append(current)
-					current = word
-			if current:
-				lines.append(current)
+				candidate = f"{line} {word}" if line else word
+				if draw.textlength(candidate, font=font) <= max_width:
+					line = candidate
+					continue
+				if line:
+					lines.append(line)
+					line = ""
+				while draw.textlength(word, font=font) > max_width:
+					cut = len(word)
+					while cut > 1 and draw.textlength(word[:cut], font=font) > max_width:
+						cut -= 1
+					lines.append(word[:cut])
+					word = word[cut:]
+				line = word
+			if line:
+				lines.append(line)
 		return lines
 
-	def _draw_wrapped_text(self, x: int, y: int, text: str, scale: int, color: int, max_lines: int | None = None, max_y: int | None = None) -> int:
-		max_characters = max(1, (self.width - 2 * MARGIN) // (FONT_ADVANCE * scale))
-		lines = self._wrap_text(text, max_characters)
-		if max_lines is not None and len(lines) > max_lines:
-			lines = lines[:max_lines]
-			ellipsis = "..."
-			if max_characters <= len(ellipsis):
-				lines[-1] = lines[-1][:max_characters]
-			else:
-				lines[-1] = lines[-1][: max_characters - len(ellipsis)] + ellipsis
+	@staticmethod
+	def _line_height(font: ImageFont.FreeTypeFont) -> int:
+		ascent, descent = font.getmetrics()
+		return ascent + descent + LINE_GAP
 
-		line_height = self._line_height(scale)
+	def _draw_lines(self, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, x: int, y: int, max_bottom: int | None = None) -> int:
 		for line in lines:
-			if max_y is not None and y + line_height > max_y:
+			line_height = self._line_height(font)
+			if max_bottom is not None and y + line_height > max_bottom:
 				break
-			self._draw_line(x, y, line, scale, color)
+			draw.text((x, y), line, font=font, fill=BLACK)
 			y += line_height
 		return y
 
+	@staticmethod
+	def _truncate_lines(draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, max_width: int, max_lines: int) -> list[str]:
+		if len(lines) <= max_lines:
+			return lines
+
+		lines = lines[:max_lines]
+		last = lines[-1]
+		while last and draw.textlength(f"{last}...", font=font) > max_width:
+			last = last[:-1]
+		lines[-1] = f"{last.rstrip()}..." if last else "..."
+		return lines
+
 	def _render(self, state: DisplayState) -> None:
-		self._fill_background()
+		image = Image.new("1", (self.width, self.height), WHITE)
+		draw = ImageDraw.Draw(image)
+		width = self.width - 2 * MARGIN
 
-		y = self._draw_wrapped_text(MARGIN, MARGIN, state.title, scale=3, color=BLACK, max_lines=2)
-		y += 4
-		self._fill_rect(MARGIN, y, self.width - 2 * MARGIN, 1, BLACK)
+		title_lines = self._wrap_text(draw, state.title, self._title_font, width)
+		title_lines = self._truncate_lines(draw, title_lines, self._title_font, width, 2)
+		y = self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
 		y += 8
+		draw.line((MARGIN, y, self.width - MARGIN, y), fill=BLACK)
+		y += 12
 
-		counts = self._format_counts(state.tool_counts)
-		counts_height = 0
-		if counts:
-			counts_characters = max(1, (self.width - 2 * MARGIN) // (FONT_ADVANCE * 2))
-			counts_height = len(self._wrap_text(counts, counts_characters)) * self._line_height(2)
-		counts_y = self.height - MARGIN - counts_height
+		counts = format_counts(state.tool_counts)
+		counts_lines = self._wrap_text(draw, counts, self._body_font, width) if counts else []
+		counts_y = self.height - MARGIN - len(counts_lines) * self._line_height(self._body_font)
 
 		for message in state.messages:
-			if y >= counts_y - self._line_height(2):
+			lines = self._wrap_text(draw, message, self._body_font, width)
+			if not lines or y + self._line_height(self._body_font) > counts_y:
 				break
-			y = self._draw_wrapped_text(MARGIN, y, message, scale=2, color=BLACK, max_y=counts_y)
-			y += 4
+			y = self._draw_lines(draw, lines, self._body_font, MARGIN, y, max_bottom=counts_y)
+			y += 6
 
 		if counts:
-			y = max(y, counts_y)
-			self._fill_rect(MARGIN, y - 5, self.width - 2 * MARGIN, 1, BLACK)
-			self._draw_wrapped_text(MARGIN, y, counts, scale=2, color=BLACK, max_y=self.height - MARGIN)
+			draw.line((MARGIN, counts_y - 6, self.width - MARGIN, counts_y - 6), fill=BLACK)
+			self._draw_lines(draw, counts_lines, self._body_font, MARGIN, counts_y, max_bottom=self.height - MARGIN)
+
+		self._image = image
 
 	def update(self, state: DisplayState) -> None:
 		self._render(state)
 		self._flush()
-
-	@staticmethod
-	def _format_counts(tool_counts: Mapping[str, int]) -> str:
-		return " ".join(f"({key.replace('_', ' ').title()} x{value})" for key, value in tool_counts.items() if value > 0)
 
 	def close(self) -> None:
 		if self._spi is not None:

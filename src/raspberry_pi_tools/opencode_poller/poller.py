@@ -30,6 +30,7 @@ class OpenCodePoller:
 		self.message_limit = max(0, message_limit)
 		self.last_state: DisplayState | None = None
 		self.session = requests.Session()
+		self.session.auth = self._get_authentication()
 
 	@staticmethod
 	def _get_authentication() -> tuple[str, str] | None:
@@ -39,24 +40,26 @@ class OpenCodePoller:
 		password = os.getenv("OPENCODE_PASSWORD") or os.getenv("PASSWORD")
 		return (username, password) if password else None
 
+	def _get_json(self, path: str, **params: Any) -> Any:
+		response = self.session.get(f"{self.base_url}{API_PREFIX}{path}", params=params or None, timeout=self.request_timeout)
+		response.raise_for_status()
+		return response.json()
+
 	def fetch_first_session(self) -> tuple[str, str] | None:
-		url = f"{self.base_url}{API_PREFIX}/session"
 		try:
-			response = self.session.get(url, auth=self._get_authentication(), timeout=self.request_timeout)
-			response.raise_for_status()
-			payload = response.json()
-
-			sessions = payload.get("data", payload) if isinstance(payload, dict) else payload
-
-			if isinstance(sessions, list) and sessions:
-				first_session = sessions[0]
-				if isinstance(first_session, dict):
-					session_id = first_session.get("id")
-					title = first_session.get("title") or session_id
-					if session_id:
-						return str(session_id), str(title)
+			payload = self._get_json("/session")
 		except requests.RequestException as e:
 			print(f"Error fetching sessions: {e}", file=sys.stderr)
+			return None
+
+		sessions = payload.get("data", payload) if isinstance(payload, dict) else payload
+		if not isinstance(sessions, list):
+			return None
+
+		for session in sessions:
+			if isinstance(session, dict) and session.get("id"):
+				session_id = str(session["id"])
+				return session_id, str(session.get("title") or session_id)
 		return None
 
 	@staticmethod
@@ -100,11 +103,11 @@ class OpenCodePoller:
 		if not isinstance(payload, dict):
 			return None
 
-		cursor_object = payload.get("cursor")
-		if isinstance(cursor_object, str):
-			return cursor_object.strip() or None
-		if isinstance(cursor_object, dict):
-			next_cursor = cursor_object.get("next")
+		cursor = payload.get("cursor")
+		if isinstance(cursor, str):
+			return cursor.strip() or None
+		if isinstance(cursor, dict):
+			next_cursor = cursor.get("next")
 			return str(next_cursor) if next_cursor else None
 		return None
 
@@ -115,34 +118,29 @@ class OpenCodePoller:
 			return DisplayState(title="No sessions found")
 
 		session_id, title = session_info
-		message_url = f"{self.base_url}{API_PREFIX}/session/{session_id}/message"
-
 		tool_counts: Counter[str] = Counter()
 		messages: list[str] = []
 		cursor: str | None = None
-		visited_cursors: set[str] = set()
 
 		for _ in range(MAX_MESSAGE_PAGES):
 			if len(messages) >= self.message_limit:
 				break
 
-			request_parameters: dict[str, str] = {"type": "assistant"}
+			params: dict[str, str] = {"type": "assistant"}
 			if cursor:
-				request_parameters["cursor"] = cursor
+				params["cursor"] = cursor
 
 			try:
-				response = self.session.get(message_url, params=request_parameters, auth=self._get_authentication(), timeout=self.request_timeout)
-				response.raise_for_status()
-				payload = response.json()
+				payload = self._get_json(f"/session/{session_id}/message", **params)
 			except requests.RequestException as e:
 				print(f"Error fetching messages for session {session_id}: {e}", file=sys.stderr)
 				break
 
-			page_messages = payload.get("data", []) if isinstance(payload, dict) else payload
-			if not isinstance(page_messages, list) or not page_messages:
+			page = payload.get("data", []) if isinstance(payload, dict) else payload
+			if not isinstance(page, list) or not page:
 				break
 
-			for message in page_messages:
+			for message in page:
 				if not isinstance(message, dict):
 					continue
 
@@ -151,7 +149,6 @@ class OpenCodePoller:
 					continue
 
 				self._tally_tools(message, tool_counts)
-
 				text = self._extract_text(message)
 				if text is not None:
 					messages.append(text)
@@ -161,10 +158,10 @@ class OpenCodePoller:
 			if len(messages) >= self.message_limit:
 				break
 
-			cursor = self._next_cursor(payload)
-			if not cursor or cursor in visited_cursors:
+			next_cursor = self._next_cursor(payload)
+			if not next_cursor or next_cursor == cursor:
 				break
-			visited_cursors.add(cursor)
+			cursor = next_cursor
 
 		return DisplayState(title=title, messages=messages, tool_counts=dict(tool_counts))
 

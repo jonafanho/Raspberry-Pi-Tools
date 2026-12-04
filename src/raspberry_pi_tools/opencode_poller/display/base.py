@@ -16,6 +16,11 @@ class DisplayState:
 	tool_counts: Mapping[str, int] = field(default_factory=dict)
 
 
+def format_counts(tool_counts: Mapping[str, int]) -> str:
+	"""Format the non-zero tool counts as a one-line summary."""
+	return " ".join(f"({key.replace('_', ' ').title()} x{value})" for key, value in tool_counts.items() if value > 0)
+
+
 class Display(ABC):
 	"""Abstract output device.
 
