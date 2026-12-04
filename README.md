@@ -155,18 +155,31 @@ display = ST7305Display(cs_pin=8, dc_pin=25, reset_pin=27)
 OpenCodePoller(display=display).run()
 ```
 
-The driver renders text with Pillow using the bundled Inter font (`display/font`, SIL Open Font License 1.1). The title and tool counts are each
-limited to one line; the counts sit at the bottom of the panel. The remaining
-space is divided between the newest update message and the newest reasoning
-message in proportion to how much text each wraps to. Text that does not fit is
-shortened with an ellipsis, including the title, update and reasoning messages
-that overflow their area, and the tool counts. Blank lines only add two
-margins of space instead of a full line. The panel is cleared to white and
-draws black text; the init sequence enables display inversion (command `0x21`),
-so a set frame-memory bit is white. While the session is running, the top-right
-corner shows the elapsed time since the most recent `user` event as `0:ss`,
-`m:ss`, or `h:mm:ss`. The poller ticks the display every 50 ms so the timer keeps
-moving even when the server state has not changed.
+The driver renders text with Pillow using the bundled Inter and JetBrains Mono
+fonts (`display/font`, SIL Open Font License 1.1; see `OFL.txt` and
+`OFL-JetBrainsMono.txt`). Markdown in update and
+reasoning messages is rendered as formatted text through `markdown-it-py`:
+headings use the body size in semibold, bold/italic/inline code use their own
+fonts, fenced code blocks use JetBrains Mono, quotes get a left bar, lists get
+bullets or numbers, and GFM tables are laid out in columns. Tables with too many
+columns for a readable grid fall back to compact rows with a header line. Links
+are underlined and images become `[image: alt]` placeholders; remote content is
+never fetched. The console display still prints the raw Markdown text. The
+`pi` extra installs `markdown-it-py` along with Pillow and the SPI/GPIO
+libraries.
+
+The title and tool counts are each limited to one line; the counts sit at the
+bottom of the panel. The remaining space is divided between the newest update
+message and the newest reasoning message in proportion to how much text each
+wraps to. Text that does not fit is shortened with an ellipsis, including the
+title, update and reasoning messages that overflow their area, and the tool
+counts. Blank lines only add two margins of space instead of a full line. The
+panel is cleared to white and draws black text; the init sequence enables
+display inversion (command `0x21`), so a set frame-memory bit is white. While
+the session is running, the top-right corner shows the elapsed time since the
+most recent `user` event as `0:ss`, `m:ss`, or `h:mm:ss`. The poller ticks the
+display every 50 ms so the timer keeps moving even when the server state has not
+changed.
 
 `DisplayState` carries `title`, `update_messages`, `reasoning_messages`,
 `tool_counts`, `running`, and `last_user_timestamp`. Both message lists are

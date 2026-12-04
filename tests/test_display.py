@@ -178,3 +178,71 @@ def test_format_elapsed() -> None:
 	assert format_elapsed(9_995_000, now) == "0:05"
 	assert format_elapsed(9_693_000, now) == "5:07"
 	assert format_elapsed(6_093_000, now) == "1:05:07"
+
+
+def test_st7305_pages_long_update_when_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
+	now = [1000.0]
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.monotonic", lambda: now[0])
+	display = make_display()
+	message = "\n\n".join(f"line {i}" for i in range(40))
+	state = DisplayState(title="Demo", update_messages=[message])
+
+	display.update(state)
+
+	assert len(display._update_pages) > 1
+	assert display._update_page == 0
+	first = display._image.copy()
+
+	now[0] += 4.9
+	display.tick(state)
+	assert display._update_page == 0
+	assert display._image.tobytes() == first.tobytes()
+
+	now[0] += 0.2
+	display.tick(state)
+	assert display._update_page == 1
+	assert display._image.tobytes() != first.tobytes()
+
+	display._update_page = len(display._update_pages) - 1
+	display._update_page_started = now[0]
+	display._render(state)
+	last = display._image.copy()
+
+	now[0] += 5.0
+	display.tick(state)
+	assert display._update_page == 0
+	assert display._image.tobytes() == first.tobytes()
+	assert display._image.tobytes() != last.tobytes()
+
+
+def test_st7305_does_not_page_update_while_running(monkeypatch: pytest.MonkeyPatch) -> None:
+	now = [1000.0]
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.monotonic", lambda: now[0])
+	display = make_display()
+	message = "\n\n".join(f"line {i}" for i in range(40))
+	state = DisplayState(title="Demo", update_messages=[message], running=True, last_user_timestamp=1_000_000)
+
+	display.update(state)
+	first = display._image.copy()
+
+	now[0] += 5.1
+	display.tick(state)
+
+	assert display._update_page == 0
+	assert display._image.tobytes() == first.tobytes()
+
+
+def test_st7305_resets_update_page_when_content_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+	now = [1000.0]
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.monotonic", lambda: now[0])
+	display = make_display()
+	message = "\n\n".join(f"line {i}" for i in range(40))
+	state = DisplayState(title="Demo", update_messages=[message])
+
+	display.update(state)
+	now[0] += 5.1
+	display.tick(state)
+	assert display._update_page == 1
+
+	display.update(DisplayState(title="Demo", update_messages=[message + "\nextra"]))
+	assert display._update_page == 0

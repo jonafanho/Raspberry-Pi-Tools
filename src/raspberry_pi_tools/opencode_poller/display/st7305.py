@@ -33,12 +33,14 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .base import Display, DisplayState, format_counts
+from .markdown import LayoutLine, MarkdownRenderer, MarkdownStyle
 from ..._gpio import load_gpio
 
 LOGGER = logging.getLogger(__name__)
@@ -50,7 +52,9 @@ MARGIN = 4
 # Pillow sizes are in pixels, so convert the point sizes at 96 DPI.
 TITLE_SIZE = 16
 BODY_SIZE = 12
+MONO_SIZE = 10
 FONT_DIRECTORY = Path(__file__).with_name("font")
+UPDATE_PAGE_INTERVAL = 5.0
 
 # Raspberry Pi SPI hardware chip-select pins (BCM) for bus/device pairs.
 _RPI_HARDWARE_CS = {
@@ -161,8 +165,18 @@ class ST7305Display(Display):
 
 		self._title_font = self._load_font("Inter-SemiBold.ttf", TITLE_SIZE)
 		self._body_font = self._load_font("Inter-Regular.ttf", BODY_SIZE)
+		self._body_semibold_font = self._load_font("Inter-SemiBold.ttf", BODY_SIZE)
+		self._body_italic_font = self._load_font("Inter-Italic.ttf", BODY_SIZE)
+		self._body_semibold_italic_font = self._load_font("Inter-SemiBoldItalic.ttf", BODY_SIZE)
+		self._mono_font = self._load_font("JetBrainsMono-Regular.ttf", MONO_SIZE)
+		self._markdown = MarkdownRenderer(MarkdownStyle(regular=self._body_font, semibold=self._body_semibold_font, italic=self._body_italic_font, semibold_italic=self._body_semibold_italic_font, monospace=self._mono_font))
 		self._image = Image.new("1", (width, height), WHITE)
 		self._state: DisplayState | None = None
+		self._plain_title_cache: tuple[str, str] | None = None
+		self._update_page = 0
+		self._update_page_started = 0.0
+		self._update_pages: list[list[LayoutLine]] = [[]]
+		self._update_page_key: tuple[str, int, bool] | None = None
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -424,11 +438,41 @@ class ST7305Display(Display):
 			update_share = min(available, max(update_share, line_height))
 		return update_share, available - update_share
 
+	@staticmethod
+	def _paginate_lines(lines: Sequence[LayoutLine], max_height: int) -> list[list[LayoutLine]]:
+		"""Split rendered lines into pages that fit within ``max_height`` pixels."""
+		if not lines:
+			return [[]]
+		if max_height <= 0:
+			return [list(lines)]
+
+		pages: list[list[LayoutLine]] = []
+		page: list[LayoutLine] = []
+		height = 0
+		for line in lines:
+			line_height = line.height
+			if page and height + line_height > max_height:
+				pages.append(page)
+				page = [line]
+				height = line_height
+			else:
+				page.append(line)
+				height += line_height
+		if page:
+			pages.append(page)
+		return pages or [list(lines)]
+
+	def _plain_title(self, title: str) -> str:
+		if self._plain_title_cache is None or self._plain_title_cache[0] != title:
+			self._plain_title_cache = (title, self._markdown.plain_text(title))
+		return self._plain_title_cache[1]
+
 	def _draw_title(self, draw: ImageDraw.ImageDraw, state: DisplayState, width: int) -> None:
 		elapsed = format_elapsed(state.last_user_timestamp) if state.running else ""
 		elapsed_width = int(draw.textlength(elapsed, font=self._body_font)) if elapsed else 0
 		title_width = width - (elapsed_width + MARGIN if elapsed else 0)
-		title_lines = self._truncate_lines(draw, [" ".join(state.title.split())], self._title_font, max(0, title_width), 1)
+		title = " ".join(self._plain_title(state.title).split())
+		title_lines = self._truncate_lines(draw, [title], self._title_font, max(0, title_width), 1)
 
 		self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
 		if elapsed:
@@ -445,8 +489,8 @@ class ST7305Display(Display):
 		# The title and tally each occupy exactly one line and never wrap.
 		update_text = state.update_messages[0].strip() if state.update_messages else ""
 		reasoning_text = state.reasoning_messages[0].strip() if state.reasoning_messages else ""
-		update_lines = self._wrap_text(draw, update_text, self._body_font, width) if update_text else []
-		reasoning_lines = self._wrap_text(draw, reasoning_text, self._body_font, width) if reasoning_text else []
+		update_layout = self._markdown.layout(update_text, width) if update_text else []
+		reasoning_layout = self._markdown.layout(reasoning_text, width) if reasoning_text else []
 		counts = format_counts(state.tool_counts)
 		counts_lines = self._truncate_lines(draw, [f"{counts} |"], self._body_font, width, 1) if counts else []
 
@@ -467,25 +511,43 @@ class ST7305Display(Display):
 		update_bottom = reasoning_bottom
 		reasoning_max_bottom = reasoning_bottom
 
-		if update_lines and reasoning_lines:
+		if update_layout and reasoning_layout:
 			separator_height = MARGIN + 1 + MARGIN
 			available = max(0, reasoning_bottom - content_top - separator_height)
-			update_height, reasoning_height = self._split_height(self._lines_height(update_lines, self._body_font), self._lines_height(reasoning_lines, self._body_font), available, body_height)
+			update_height, reasoning_height = self._split_height(self._markdown.height(update_layout), self._markdown.height(reasoning_layout), available, body_height)
 			update_bottom = content_top + update_height
 			reasoning_y = update_bottom + separator_height
 			reasoning_max_bottom = reasoning_y + reasoning_height
+
+		update_area_height = max(0, update_bottom - content_top)
+		if not state.running and update_layout and self._markdown.height(update_layout) > update_area_height:
+			pages = self._paginate_lines(update_layout, update_area_height)
+			page_key = (update_text, update_area_height)
+			if page_key != self._update_page_key:
+				self._update_page_key = page_key
+				self._update_page = 0
+				self._update_page_started = time.monotonic()
+			self._update_pages = pages
+			if self._update_page >= len(self._update_pages):
+				self._update_page = 0
+			current_update_layout = self._update_pages[self._update_page]
+		else:
+			self._update_pages = [update_layout] if update_layout else [[]]
+			self._update_page_key = None
+			self._update_page = 0
+			current_update_layout = update_layout
 
 		self._draw_title(draw, state, width)
 		y = MARGIN + title_height + MARGIN
 		draw.line((0, y, self.width, y), fill=BLACK)
 
-		if update_lines:
-			self._draw_lines(draw, update_lines, self._body_font, MARGIN, content_top, max_bottom=update_bottom, ellipsis=True)
-		if update_lines and reasoning_lines:
+		if current_update_layout:
+			self._markdown.draw(draw, current_update_layout, MARGIN, content_top, width, update_bottom, clear_right=self.width)
+		if update_layout and reasoning_layout:
 			separator_y = update_bottom + MARGIN
 			draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
-		if reasoning_lines:
-			self._draw_lines(draw, reasoning_lines, self._body_font, MARGIN, reasoning_y, max_bottom=reasoning_max_bottom, ellipsis=True)
+		if reasoning_layout:
+			self._markdown.draw(draw, reasoning_layout, MARGIN, reasoning_y, width, reasoning_max_bottom, clear_right=self.width)
 
 		if counts_lines:
 			draw.line((0, counts_line_y, self.width, counts_line_y), fill=BLACK)
@@ -499,17 +561,32 @@ class ST7305Display(Display):
 		self._flush()
 
 	def tick(self, state: DisplayState | None) -> None:
-		if state is None or not state.running or state.last_user_timestamp is None:
+		if state is None:
 			return
 
-		if state is not self._state:
-			self._state = state
-			self._render(state)
-		else:
-			draw = ImageDraw.Draw(self._image)
-			title_bottom = MARGIN + self._line_height(self._title_font)
-			draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
-			self._draw_title(draw, state, self.width - 2 * MARGIN)
+		if state.running and state.last_user_timestamp is not None:
+			if state is not self._state:
+				self._state = state
+				self._render(state)
+			else:
+				draw = ImageDraw.Draw(self._image)
+				title_bottom = MARGIN + self._line_height(self._title_font)
+				draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
+				self._draw_title(draw, state, self.width - 2 * MARGIN)
+			self._flush()
+			return
+
+		if state.running or len(self._update_pages) <= 1:
+			return
+
+		now = time.monotonic()
+		if now - self._update_page_started < UPDATE_PAGE_INTERVAL:
+			return
+
+		self._update_page = (self._update_page + 1) % len(self._update_pages)
+		self._update_page_started = now
+		self._state = state
+		self._render(state)
 		self._flush()
 
 	def close(self) -> None:
