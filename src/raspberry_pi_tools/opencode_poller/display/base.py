@@ -21,7 +21,7 @@ class DisplayState:
 
 def format_counts(tool_counts: Mapping[str, int]) -> str:
 	"""Format the non-zero tool counts as a one-line summary."""
-	return " ".join(f"({key.replace('_', ' ').title()} x{value})" for key, value in tool_counts.items() if value > 0)
+	return " | ".join(f"{key.replace('_', ' ').title()} ×{value}" for key, value in tool_counts.items() if value > 0)
 
 
 class Display(ABC):

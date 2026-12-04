@@ -355,27 +355,55 @@ class ST7305Display(Display):
 	def _lines_height(cls, lines: list[str], font: ImageFont.FreeTypeFont) -> int:
 		return sum(cls._line_height_for(line, font) for line in lines)
 
-	def _draw_lines(self, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, x: int, y: int, max_bottom: int | None = None) -> int:
-		for line in lines:
+	@staticmethod
+	def _ellipsize_line(draw: ImageDraw.ImageDraw, line: str, font: ImageFont.FreeTypeFont, max_width: int, force: bool = False) -> str:
+		"""Shorten ``line`` to ``max_width`` pixels, adding an ellipsis if needed."""
+		if max_width <= 0:
+			return ""
+		if not force and draw.textlength(line, font=font) <= max_width:
+			return line
+
+		suffix = "..."
+		if draw.textlength(suffix, font=font) > max_width:
+			suffix = ""
+		trimmed = line.rstrip()
+		while trimmed and draw.textlength(f"{trimmed}{suffix}", font=font) > max_width:
+			trimmed = trimmed[:-1]
+		result = f"{trimmed.rstrip()}{suffix}"
+		# ``suffix`` alone can still be too wide for extremely narrow areas.
+		while result and draw.textlength(result, font=font) > max_width:
+			result = result[:-1]
+		return result
+
+	def _draw_lines(self, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, x: int, y: int, max_bottom: int | None = None, ellipsis: bool = False) -> int:
+		max_width = self.width - MARGIN - x
+		drawn: list[tuple[int, str, int]] = []
+		for index, line in enumerate(lines):
 			line_height = self._line_height_for(line, font)
 			if max_bottom is not None and y + line_height > max_bottom:
+				remaining = any(text.strip() for text in lines[index:])
+				if ellipsis and remaining:
+					for previous_y, previous_line, previous_height in reversed(drawn):
+						if not previous_line.strip():
+							continue
+						draw.rectangle((x, previous_y, self.width - 1, previous_y + previous_height - 1), fill=WHITE)
+						fitted = self._ellipsize_line(draw, previous_line, font, max_width, force=True)
+						draw.text((x, previous_y), fitted, font=font, fill=BLACK)
+						break
 				break
 			if line:
 				draw.text((x, y), line, font=font, fill=BLACK)
+			drawn.append((y, line, line_height))
 			y += line_height
 		return y
 
-	@staticmethod
-	def _truncate_lines(draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, max_width: int, max_lines: int) -> list[str]:
-		if len(lines) <= max_lines:
-			return lines
-
-		lines = lines[:max_lines]
-		last = lines[-1]
-		while last and draw.textlength(f"{last}...", font=font) > max_width:
-			last = last[:-1]
-		lines[-1] = f"{last.rstrip()}..." if last else "..."
-		return lines
+	@classmethod
+	def _truncate_lines(cls, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, max_width: int, max_lines: int) -> list[str]:
+		truncated = lines[:max_lines]
+		for index, line in enumerate(truncated):
+			force = index == max_lines - 1 and len(lines) > max_lines
+			truncated[index] = cls._ellipsize_line(draw, line, font, max_width, force=force)
+		return truncated
 
 	@staticmethod
 	def _split_height(update_height: int, reasoning_height: int, available: int, line_height: int) -> tuple[int, int]:
@@ -420,7 +448,7 @@ class ST7305Display(Display):
 		update_lines = self._wrap_text(draw, update_text, self._body_font, width) if update_text else []
 		reasoning_lines = self._wrap_text(draw, reasoning_text, self._body_font, width) if reasoning_text else []
 		counts = format_counts(state.tool_counts)
-		counts_lines = self._truncate_lines(draw, [counts], self._body_font, width, 1) if counts else []
+		counts_lines = self._truncate_lines(draw, [f"{counts} |"], self._body_font, width, 1) if counts else []
 
 		title_height = self._line_height(self._title_font)
 		body_height = self._line_height(self._body_font)
@@ -452,12 +480,12 @@ class ST7305Display(Display):
 		draw.line((0, y, self.width, y), fill=BLACK)
 
 		if update_lines:
-			self._draw_lines(draw, update_lines, self._body_font, MARGIN, content_top, max_bottom=update_bottom)
+			self._draw_lines(draw, update_lines, self._body_font, MARGIN, content_top, max_bottom=update_bottom, ellipsis=True)
 		if update_lines and reasoning_lines:
 			separator_y = update_bottom + MARGIN
 			draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
 		if reasoning_lines:
-			self._draw_lines(draw, reasoning_lines, self._body_font, MARGIN, reasoning_y, max_bottom=reasoning_max_bottom)
+			self._draw_lines(draw, reasoning_lines, self._body_font, MARGIN, reasoning_y, max_bottom=reasoning_max_bottom, ellipsis=True)
 
 		if counts_lines:
 			draw.line((0, counts_line_y, self.width, counts_line_y), fill=BLACK)

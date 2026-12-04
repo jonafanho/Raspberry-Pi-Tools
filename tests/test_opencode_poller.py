@@ -306,6 +306,48 @@ def test_fetch_state_clears_reasoning_and_counts_when_the_first_event_is_idle() 
 	assert state.last_user_timestamp == 3000
 
 
+def test_fetch_state_skips_the_first_n_events() -> None:
+	poller = OpenCodePoller(skip=1)
+	page = {
+		"data": [
+			idle_event(),
+			reasoning_message("thinking"),
+			assistant_message("Newest", tools=["read"]),
+			user_event(3500),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["Newest"]
+	assert state.reasoning_messages == ["thinking"]
+	assert state.tool_counts == {"read": 1}
+	assert state.running is True
+	assert state.last_user_timestamp == 3500
+
+
+def test_fetch_state_skips_across_pages() -> None:
+	poller = OpenCodePoller(skip=2)
+	first_page = {"data": [idle_event()], "cursor": {"next": "next-cursor"}}
+	second_page = {
+		"data": [
+			reasoning_message("thinking"),
+			assistant_message("Newest", tools=["read"]),
+			user_event(3500),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, first_page, second_page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["Newest"]
+	assert state.reasoning_messages == []
+	assert state.tool_counts == {"read": 1}
+	assert state.running is True
+	assert state.last_user_timestamp == 3500
+
+
 def test_fetch_state_respects_a_zero_message_limit() -> None:
 	poller = OpenCodePoller(message_limit=0)
 	poller.session = FakeSession([SESSION_PAYLOAD, {"data": [user_event(4000)]}])

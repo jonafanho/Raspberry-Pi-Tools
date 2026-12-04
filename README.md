@@ -81,6 +81,10 @@ opencode-poller --base-url http://localhost:4096 --interval 1 --message-limit 3
 python -m raspberry_pi_tools.opencode_poller
 ```
 
+Add `--skip N` to ignore the first `N` events when reading messages. This is
+useful for previewing a running display, for example by skipping a leading
+`idle` event so the title, timer, reasoning, and counts appear.
+
 Authentication is read from environment variables:
 
 ```bash
@@ -154,7 +158,9 @@ OpenCodePoller(display=display).run()
 The driver renders text with Pillow using the bundled Inter font (`display/font`, SIL Open Font License 1.1). The title and tool counts are each
 limited to one line; the counts sit at the bottom of the panel. The remaining
 space is divided between the newest update message and the newest reasoning
-message in proportion to how much text each wraps to. Blank lines only add two
+message in proportion to how much text each wraps to. Text that does not fit is
+shortened with an ellipsis, including the title, update and reasoning messages
+that overflow their area, and the tool counts. Blank lines only add two
 margins of space instead of a full line. The panel is cleared to white and
 draws black text; the init sequence enables display inversion (command `0x21`),
 so a set frame-memory bit is white. While the session is running, the top-right

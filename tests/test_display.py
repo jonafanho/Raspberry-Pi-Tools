@@ -15,7 +15,7 @@ def make_display(**keyword_arguments: object) -> ST7305Display:
 
 
 def test_format_counts() -> None:
-	assert format_counts(Counter({"read_file": 2, "bash": 1})) == "(Read File x2) (Bash x1)"
+	assert format_counts(Counter({"read_file": 2, "bash": 1})) == "Read File ×2 | Bash ×1"
 
 
 def test_format_counts_skips_zero_values() -> None:
@@ -31,7 +31,7 @@ def test_console_update_prints_title_latest_messages_and_summary(
 	display.update(DisplayState(title="Demo", update_messages=["Done", "Next"], reasoning_messages=["Thinking", "Older"], tool_counts={"read_file": 2}, running=True))
 
 	output = capsys.readouterr().out
-	assert output.splitlines() == ["Demo*", "-----", "Done", "Next", "-----", "Thinking", "Older", "-----", "(Read File x2)"]
+	assert output.splitlines() == ["Demo*", "-----", "Done", "Next", "-----", "Thinking", "Older", "-----", "Read File ×2"]
 
 
 def test_display_state_defaults() -> None:
@@ -92,6 +92,54 @@ def test_st7305_blank_lines_only_take_two_margins() -> None:
 	assert end == 2 * line_height + 2 * MARGIN
 
 
+def test_st7305_ellipsize_line_fits_the_available_width() -> None:
+	display = make_display()
+	draw = ImageDraw.Draw(display._image)
+	max_width = 50
+
+	result = display._ellipsize_line(draw, "a very long line of text", display._body_font, max_width, force=True)
+
+	assert result.endswith("...")
+	assert draw.textlength(result, font=display._body_font) <= max_width
+
+
+def test_st7305_truncates_a_single_overlong_line_with_an_ellipsis() -> None:
+	display = make_display()
+	draw = ImageDraw.Draw(display._image)
+	max_width = 60
+
+	lines = display._truncate_lines(draw, ["a very long title that will not fit"], display._title_font, max_width, 1)
+
+	assert lines[0].endswith("...")
+	assert draw.textlength(lines[0], font=display._title_font) <= max_width
+
+
+def test_st7305_ellipsizes_overflowing_wrapped_lines() -> None:
+	display = make_display()
+	draw = ImageDraw.Draw(display._image)
+	line_height = display._line_height(display._body_font)
+
+	end = display._draw_lines(draw, ["first", "second", "third"], display._body_font, MARGIN, 0, max_bottom=2 * line_height, ellipsis=True)
+
+	assert end == 2 * line_height
+	assert display._image.crop((MARGIN, line_height, display.width - MARGIN, 2 * line_height)).getextrema() != (WHITE, WHITE)
+
+
+def test_st7305_long_title_stops_before_the_elapsed_time(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.time", lambda: 10_000.0)
+	display = make_display()
+	draw = ImageDraw.Draw(display._image)
+
+	display._render(DisplayState(title="A very long title " * 20, running=True, last_user_timestamp=9_995_000))
+
+	elapsed_width = int(draw.textlength("0:05", font=display._body_font))
+	title_width = display.width - 2 * MARGIN - (elapsed_width + MARGIN)
+	gap = (MARGIN + title_width, MARGIN, display.width - MARGIN - elapsed_width, MARGIN + display._line_height(display._title_font))
+
+	assert gap[0] < gap[2]
+	assert display._image.crop(gap).getextrema() == (WHITE, WHITE)
+
+
 def test_st7305_splits_the_middle_space_by_text_height() -> None:
 	display = make_display()
 
@@ -108,7 +156,7 @@ def test_st7305_render_draws_text_on_the_buffer() -> None:
 
 	assert display._image.getextrema() == (BLACK, WHITE)
 	assert any(value != 0xFF for value in display._pack())
-	assert format_counts({"read_file": 2, "bash": 0}) == "(Read File x2)"
+	assert format_counts({"read_file": 2, "bash": 0}) == "Read File ×2"
 
 
 def test_st7305_renders_elapsed_time_in_the_top_right_corner() -> None:

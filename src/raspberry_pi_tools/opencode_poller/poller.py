@@ -22,12 +22,13 @@ DISPLAY_TICK_INTERVAL = 0.05
 
 class OpenCodePoller:
 	# noinspection bad-return
-	def __init__(self, base_url: str = DEFAULT_BASE_URL, polling_interval: float = DEFAULT_POLLING_INTERVAL, request_timeout: float = DEFAULT_REQUEST_TIMEOUT, display: Display | None = None, message_limit: int = DEFAULT_MESSAGE_LIMIT) -> None:
+	def __init__(self, base_url: str = DEFAULT_BASE_URL, polling_interval: float = DEFAULT_POLLING_INTERVAL, request_timeout: float = DEFAULT_REQUEST_TIMEOUT, display: Display | None = None, message_limit: int = DEFAULT_MESSAGE_LIMIT, skip: int = 0) -> None:
 		self.base_url = base_url.rstrip("/")
 		self.polling_interval = polling_interval
 		self.request_timeout = request_timeout
 		self.display = display if display is not None else ConsoleDisplay()
 		self.message_limit = max(0, message_limit)
+		self.skip = max(0, skip)
 		self.last_state: DisplayState | None = None
 		self.session = requests.Session()
 		self.session.auth = self._get_authentication()
@@ -156,6 +157,7 @@ class OpenCodePoller:
 		first_event = True
 		session_running = False
 		last_user_timestamp: int | None = None
+		skip_remaining = self.skip
 
 		while True:
 			params: dict[str, str] = {}
@@ -176,6 +178,10 @@ class OpenCodePoller:
 			for message in page:
 				if not isinstance(message, dict):
 					first_event = False
+					continue
+
+				if skip_remaining > 0:
+					skip_remaining -= 1
 					continue
 
 				message_type = str(message.get("type") or "").lower()

@@ -17,7 +17,7 @@ from .poller import (
 def non_negative_integer(value: str) -> int:
 	number = int(value)
 	if number < 0:
-		raise argparse.ArgumentTypeError("message limit must be zero or greater")
+		raise argparse.ArgumentTypeError("value must be zero or greater")
 	return number
 
 
@@ -27,6 +27,7 @@ def main(arguments: list[str] | None = None) -> None:
 	parser.add_argument("--interval", type=float, default=DEFAULT_POLLING_INTERVAL, help="Seconds between polls (default: %(default)s)")
 	parser.add_argument("--timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT, help="Request timeout in seconds (default: %(default)s)")
 	parser.add_argument("--message-limit", type=non_negative_integer, default=DEFAULT_MESSAGE_LIMIT, help="Maximum update and reasoning messages to show (default: %(default)s)")
+	parser.add_argument("--skip", type=non_negative_integer, default=0, help="Skip the first N events when reading messages (default: %(default)s)")
 	parser.add_argument("--display", choices=("console", "st7305"), default="console", help="Output device (default: %(default)s)")
 	parsed_arguments = parser.parse_args(arguments)
 
@@ -38,7 +39,7 @@ def main(arguments: list[str] | None = None) -> None:
 	else:
 		display = ConsoleDisplay()
 
-	OpenCodePoller(parsed_arguments.base_url, parsed_arguments.interval, parsed_arguments.timeout, display=display, message_limit=parsed_arguments.message_limit).run()
+	OpenCodePoller(parsed_arguments.base_url, parsed_arguments.interval, parsed_arguments.timeout, display=display, message_limit=parsed_arguments.message_limit, skip=parsed_arguments.skip).run()
 
 
 if __name__ == "__main__":
