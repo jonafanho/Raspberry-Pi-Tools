@@ -1,0 +1,24 @@
+# Both services use the same image but run independently.
+# `privileged` is the simplest way to give them access to the Pi's GPIO/SPI.
+services:
+  deepseek-peak-hours:
+    image: ghcr.io/jonafanho/raspberry-pi-tools:latest
+    command: ["deepseek-peak-hours"]
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+
+  opencode-poller:
+    image: ghcr.io/jonafanho/raspberry-pi-tools:latest
+    command:
+      - opencode-poller
+      - --display
+      - st7305
+      - --base-url
+      - http://localhost:4096
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    environment:
+      OPENCODE_USERNAME: ${OPENCODE_USERNAME:-opencode}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}

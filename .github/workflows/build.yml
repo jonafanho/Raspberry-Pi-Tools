@@ -6,16 +6,17 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@main
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@main
         with:
           python-version: "3.11"
           cache: pip
@@ -33,7 +34,22 @@ jobs:
         run: python -m build
 
       - name: Upload distributions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@main
         with:
           name: distributions
           path: dist/
+
+      - name: Set up QEMU
+        if: github.ref == 'refs/heads/master'
+        uses: docker/setup-qemu-action@master
+
+      - name: Log in to GitHub Container Registry
+        if: github.ref == 'refs/heads/master'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build and push
+        if: github.ref == 'refs/heads/master'
+        run: |
+          IMAGE_NAME=ghcr.io/jonafanho/raspberry-pi-tools:latest
+          DOCKER_BUILDKIT=1 docker build --platform linux/arm64 -t "$IMAGE_NAME" .
+          docker push "$IMAGE_NAME"

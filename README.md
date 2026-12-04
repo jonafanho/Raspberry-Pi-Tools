@@ -207,6 +207,64 @@ can run at the same time in separate terminals or as separate systemd services.
 The example unit above covers `deepseek-peak-hours`; create a second unit with
 `ExecStart=.../.venv/bin/opencode-poller` for the poller.
 
+## Docker
+
+The image contains both commands. `docker-compose.yml` runs them as two
+independent services from the same image, so one can restart without stopping
+the other.
+
+The compose file is intended for a Raspberry Pi. Enable SPI first:
+
+```bash
+sudo raspi-config nonint do_spi 0
+sudo reboot
+ls -l /dev/spidev0.0
+```
+
+Create the environment file and set the OpenCode password:
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Then start both services:
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f
+```
+
+The poller uses host networking so it can reach an OpenCode server bound to
+`127.0.0.1:4096` on the Pi. Both services run with `privileged: true` so they
+can access the GPIO and SPI devices. If the indicator pin never changes, check
+`docker compose logs deepseek-peak-hours` for a simulated-GPIO warning.
+
+The image is built for 64-bit Raspberry Pi OS (`linux/arm64`) and published by
+`.github/workflows/build.yml` on pushes to `master`. For 32-bit Raspberry Pi
+OS, change `linux/arm64` to `linux/arm/v7` in that workflow. GHCR packages are
+private by default: either make the package public, or authenticate on the Pi
+with a token that has `read:packages`:
+
+```bash
+echo "$CR_PAT" | docker login ghcr.io -u YOUR_GITHUB_USER --password-stdin
+```
+
+To build the image locally on the Pi instead:
+
+```bash
+docker build -t ghcr.io/jonafanho/raspberry-pi-tools:latest .
+docker compose up -d
+```
+
+Update later with:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
 ## Development
 
 ```bash
@@ -219,6 +277,9 @@ Project layout:
 
 ```text
 .
+├── .env.example
+├── Dockerfile
+├── docker-compose.yml
 ├── pyproject.toml
 ├── src/
 │   └── raspberry_pi_tools/
