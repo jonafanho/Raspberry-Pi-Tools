@@ -54,6 +54,17 @@ def test_extract_text_falls_back_to_direct_text() -> None:
 	assert OpenCodePoller._extract_text({"text": " hello "}) == "hello"
 
 
+def test_extract_reasoning_returns_newest_first() -> None:
+	message = {
+		"parts": [
+			{"type": "reasoning", "text": "older"},
+			{"type": "text", "text": "not reasoning"},
+			{"type": "reasoning", "text": " newer "},
+		]
+	}
+	assert OpenCodePoller._extract_reasoning(message) == ["newer", "older"]
+
+
 def test_tally_tools_does_not_count_text_parts() -> None:
 	counts: Counter[str] = Counter()
 	OpenCodePoller._tally_tools({
@@ -134,7 +145,7 @@ def test_fetch_state_combines_messages_and_tool_counts() -> None:
 	poller = OpenCodePoller()
 	poller.session = FakeSession([SESSION_PAYLOAD, MESSAGE_PAYLOAD])
 
-	assert poller.fetch_state() == DisplayState(title="Demo", messages=["Done"], tool_counts={"read_file": 1})
+	assert poller.fetch_state() == DisplayState(title="Demo", update_messages=["Done"], tool_counts={"read_file": 1}, running=True)
 
 
 def test_fetch_state_collects_messages_from_multiple_pages() -> None:
@@ -148,9 +159,28 @@ def test_fetch_state_collects_messages_from_multiple_pages() -> None:
 
 	state = poller.fetch_state()
 
-	assert state.messages == ["First", "Second", "Third"]
+	assert state.update_messages == ["First", "Second", "Third"]
 	assert len(poller.session.request_parameters) == 3
 	assert poller.session.request_parameters[-1]["cursor"] == "next-cursor"
+
+
+def test_fetch_state_reads_past_twenty_pages_until_a_user_event() -> None:
+	poller = OpenCodePoller(message_limit=1)
+	pages = [
+		{
+			"data": [assistant_message(f"Message {index}")],
+			"cursor": {"next": f"cursor-{index}"},
+		}
+		for index in range(25)
+	]
+	pages.append({"data": [user_event(5000)]})
+	poller.session = FakeSession([SESSION_PAYLOAD, *pages])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["Message 0"]
+	assert state.last_user_timestamp == 5000
+	assert len(poller.session.request_parameters) == 27
 
 
 def test_fetch_state_stops_at_the_message_limit() -> None:
@@ -166,24 +196,133 @@ def test_fetch_state_stops_at_the_message_limit() -> None:
 
 	state = poller.fetch_state()
 
-	assert state.messages == ["First", "Second"]
-	assert state.tool_counts == {"read_file": 1, "bash": 1}
+	assert state.update_messages == ["First", "Second"]
+	# "Second" is older than the most recent update, so its tool is not counted.
+	assert state.tool_counts == {"read_file": 1}
+
+
+def reasoning_message(text: str) -> dict:
+	return {"type": "assistant", "content": [{"type": "reasoning", "text": text}]}
+
+
+def test_fetch_state_stops_tool_counts_and_reasoning_at_the_latest_update() -> None:
+	poller = OpenCodePoller(message_limit=2)
+	page = {
+		"data": [
+			assistant_message("", tools=["read"]),
+			assistant_message("", tools=["edit"]),
+			assistant_message("", tools=["shell"]),
+			assistant_message("", tools=["edit"]),
+			reasoning_message("r1"),
+			assistant_message("", tools=["read"]),
+			reasoning_message("r2"),
+			reasoning_message("r3"),
+			assistant_message("", tools=["shell"]),
+			reasoning_message("r4"),
+			assistant_message("", tools=["edit"]),
+			assistant_message("u1"),
+			assistant_message("", tools=["edit"]),
+			assistant_message("", tools=["shell"]),
+			reasoning_message("r5"),
+			assistant_message("u2"),
+			assistant_message("", tools=["edit"]),
+			assistant_message("u3"),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["u1", "u2"]
+	assert state.reasoning_messages == ["r1", "r2"]
+	assert state.tool_counts == {"read": 2, "edit": 3, "shell": 2}
+
+
+def idle_event() -> dict:
+	return {"type": "idle", "outcome": "succeeded"}
+
+
+def user_event(timestamp: int) -> dict:
+	return {"type": "user", "time": {"created": timestamp}}
+
+
+def test_fetch_state_stops_at_the_first_user_event() -> None:
+	poller = OpenCodePoller()
+	page = {
+		"data": [
+			assistant_message("Newest", tools=["read"]),
+			user_event(1000),
+			assistant_message("Older", tools=["edit"]),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["Newest"]
+	assert state.tool_counts == {"read": 1}
+	assert state.running is True
+	assert state.last_user_timestamp == 1000
+
+
+def test_fetch_state_returns_no_activity_when_the_first_event_is_user() -> None:
+	poller = OpenCodePoller()
+	page = {
+		"data": [
+			user_event(2000),
+			assistant_message("Older", tools=["edit"]),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == []
+	assert state.reasoning_messages == []
+	assert state.tool_counts == {}
+	assert state.running is True
+	assert state.last_user_timestamp == 2000
+
+
+def test_fetch_state_clears_reasoning_and_counts_when_the_first_event_is_idle() -> None:
+	poller = OpenCodePoller()
+	page = {
+		"data": [
+			idle_event(),
+			reasoning_message("thinking"),
+			assistant_message("Update", tools=["read"]),
+			user_event(3000),
+			assistant_message("Older", tools=["edit"]),
+		]
+	}
+	poller.session = FakeSession([SESSION_PAYLOAD, page])
+
+	state = poller.fetch_state()
+
+	assert state.update_messages == ["Update"]
+	assert state.reasoning_messages == []
+	assert state.tool_counts == {}
+	assert state.running is False
+	assert state.last_user_timestamp == 3000
 
 
 def test_fetch_state_respects_a_zero_message_limit() -> None:
 	poller = OpenCodePoller(message_limit=0)
-	poller.session = FakeSession([SESSION_PAYLOAD])
+	poller.session = FakeSession([SESSION_PAYLOAD, {"data": [user_event(4000)]}])
 
-	assert poller.fetch_state() == DisplayState(title="Demo")
-	assert len(poller.session.urls) == 1
+	assert poller.fetch_state() == DisplayState(title="Demo", running=True, last_user_timestamp=4000)
+	assert len(poller.session.urls) == 2
 
 
-def test_fetch_state_returns_an_empty_message_list_without_text() -> None:
+def test_fetch_state_stores_reasoning_messages_without_updates() -> None:
 	poller = OpenCodePoller()
 	page = {"data": [{"type": "assistant", "content": [{"type": "reasoning", "text": "thinking"}]}]}
 	poller.session = FakeSession([SESSION_PAYLOAD, page])
 
-	assert poller.fetch_state().messages == []
+	state = poller.fetch_state()
+
+	assert state.update_messages == []
+	assert state.reasoning_messages == ["thinking"]
 
 
 def test_fetch_state_skips_user_messages() -> None:
@@ -196,7 +335,7 @@ def test_fetch_state_skips_user_messages() -> None:
 	}
 	poller.session = FakeSession([SESSION_PAYLOAD, page])
 
-	assert poller.fetch_state().messages == ["Answer"]
+	assert poller.fetch_state().update_messages == ["Answer"]
 
 
 def test_fetch_state_without_sessions() -> None:
@@ -214,4 +353,4 @@ def test_poll_once_publishes_to_the_display_only_when_state_changes() -> None:
 	poller.poll_once()
 	poller.poll_once()
 
-	assert display.states == [DisplayState(title="Demo", messages=["Done"], tool_counts={"read_file": 1})]
+	assert display.states == [DisplayState(title="Demo", update_messages=["Done"], tool_counts={"read_file": 1}, running=True)]

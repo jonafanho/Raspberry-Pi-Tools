@@ -12,8 +12,11 @@ class DisplayState:
 	"""Everything a display needs in order to render the current poll result."""
 
 	title: str
-	messages: list[str] = field(default_factory=list)
+	update_messages: list[str] = field(default_factory=list)
+	reasoning_messages: list[str] = field(default_factory=list)
 	tool_counts: Mapping[str, int] = field(default_factory=dict)
+	running: bool = False
+	last_user_timestamp: int | None = None
 
 
 def format_counts(tool_counts: Mapping[str, int]) -> str:
@@ -32,6 +35,10 @@ class Display(ABC):
 	@abstractmethod
 	def update(self, state: DisplayState) -> None:
 		"""Render ``state`` to the device."""
+
+	def tick(self, state: DisplayState | None) -> None:
+		"""Refresh time-based output without requiring a new poll result."""
+		return None
 
 	def close(self) -> None:
 		"""Release hardware resources. The default implementation does nothing."""

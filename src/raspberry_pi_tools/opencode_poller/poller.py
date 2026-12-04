@@ -17,7 +17,7 @@ DEFAULT_POLLING_INTERVAL = 1.0
 DEFAULT_REQUEST_TIMEOUT = 5.0
 DEFAULT_MESSAGE_LIMIT = 3
 API_PREFIX = "/api"
-MAX_MESSAGE_PAGES = 20
+DISPLAY_TICK_INTERVAL = 0.05
 
 
 class OpenCodePoller:
@@ -44,6 +44,20 @@ class OpenCodePoller:
 		response = self.session.get(f"{self.base_url}{API_PREFIX}{path}", params=params or None, timeout=self.request_timeout)
 		response.raise_for_status()
 		return response.json()
+
+	@staticmethod
+	def _message_timestamp(message: dict[str, Any]) -> int | None:
+		time_data = message.get("time")
+		if isinstance(time_data, dict):
+			created = time_data.get("created")
+			if isinstance(created, (int, float)):
+				return int(created)
+		if isinstance(time_data, (int, float)):
+			return int(time_data)
+		created = message.get("created")
+		if isinstance(created, (int, float)):
+			return int(created)
+		return None
 
 	def fetch_first_session(self) -> tuple[str, str] | None:
 		try:
@@ -85,6 +99,17 @@ class OpenCodePoller:
 		return None
 
 	@classmethod
+	def _extract_reasoning(cls, message: dict[str, Any]) -> list[str]:
+		"""Return the non-empty reasoning texts in newest-first order."""
+		texts: list[str] = []
+		for part in reversed(cls._message_parts(message)):
+			if isinstance(part, dict) and part.get("type") == "reasoning":
+				text = part.get("text")
+				if isinstance(text, str) and text.strip():
+					texts.append(text.strip())
+		return texts
+
+	@classmethod
 	def _tally_tools(cls, message: dict[str, Any], tool_counts: Counter[str]) -> None:
 		for part in cls._message_parts(message):
 			if not isinstance(part, dict):
@@ -112,21 +137,28 @@ class OpenCodePoller:
 		return None
 
 	def fetch_state(self) -> DisplayState:
-		"""Build a display snapshot with up to ``message_limit`` newest messages."""
+		"""Build a display snapshot for the most recent turn.
+
+		Messages are accumulated until the next ``user`` event. Tool counts and
+		reasoning messages only cover messages newer than the most recent update
+		message, so an old update does not keep stale activity alive.
+		"""
 		session_info = self.fetch_first_session()
 		if not session_info:
 			return DisplayState(title="No sessions found")
 
 		session_id, title = session_info
 		tool_counts: Counter[str] = Counter()
-		messages: list[str] = []
+		update_messages: list[str] = []
+		reasoning_messages: list[str] = []
 		cursor: str | None = None
+		reached_latest_update = False
+		first_event = True
+		session_running = False
+		last_user_timestamp: int | None = None
 
-		for _ in range(MAX_MESSAGE_PAGES):
-			if len(messages) >= self.message_limit:
-				break
-
-			params: dict[str, str] = {"type": "assistant"}
+		while True:
+			params: dict[str, str] = {}
 			if cursor:
 				params["cursor"] = cursor
 
@@ -140,22 +172,40 @@ class OpenCodePoller:
 			if not isinstance(page, list) or not page:
 				break
 
+			reached_user = False
 			for message in page:
 				if not isinstance(message, dict):
+					first_event = False
 					continue
+
+				message_type = str(message.get("type") or "").lower()
+				if first_event:
+					session_running = message_type != "idle"
+					first_event = False
+
+				if message_type == "user":
+					last_user_timestamp = self._message_timestamp(message)
+					reached_user = True
+					break
 
 				role = str(message.get("role") or message.get("type") or "").lower()
 				if role not in {"assistant", ""}:
 					continue
 
-				self._tally_tools(message, tool_counts)
-				text = self._extract_text(message)
-				if text is not None:
-					messages.append(text)
-					if len(messages) >= self.message_limit:
-						break
+				if not reached_latest_update:
+					self._tally_tools(message, tool_counts)
+					for reasoning in self._extract_reasoning(message):
+						if len(reasoning_messages) >= self.message_limit:
+							break
+						reasoning_messages.append(reasoning)
 
-			if len(messages) >= self.message_limit:
+				update = self._extract_text(message)
+				if update is not None:
+					if len(update_messages) < self.message_limit:
+						update_messages.append(update)
+					reached_latest_update = True
+
+			if reached_user:
 				break
 
 			next_cursor = self._next_cursor(payload)
@@ -163,7 +213,11 @@ class OpenCodePoller:
 				break
 			cursor = next_cursor
 
-		return DisplayState(title=title, messages=messages, tool_counts=dict(tool_counts))
+		if not session_running:
+			reasoning_messages = []
+			tool_counts = Counter()
+
+		return DisplayState(title=title, update_messages=update_messages, reasoning_messages=reasoning_messages, tool_counts=dict(tool_counts), running=session_running, last_user_timestamp=last_user_timestamp)
 
 	def poll_once(self) -> None:
 		state = self.fetch_state()
@@ -175,12 +229,26 @@ class OpenCodePoller:
 
 	def run(self) -> None:
 		try:
+			next_poll = 0.0
+			next_tick = 0.0
 			while True:
-				try:
-					self.poll_once()
-				except Exception as e:
-					print(f"Failed to poll OpenCode: {e}", file=sys.stderr)
-				time.sleep(self.polling_interval)
+				now = time.monotonic()
+				if now >= next_poll:
+					try:
+						self.poll_once()
+					except Exception as e:
+						print(f"Failed to poll OpenCode: {e}", file=sys.stderr)
+					next_poll = time.monotonic() + self.polling_interval
+
+				if now >= next_tick:
+					try:
+						self.display.tick(self.last_state)
+					except Exception as e:
+						print(f"Failed to refresh display: {e}", file=sys.stderr)
+					next_tick = time.monotonic() + DISPLAY_TICK_INTERVAL
+
+				sleep_until = min(next_poll, next_tick)
+				time.sleep(max(0.0, sleep_until - time.monotonic()))
 		except KeyboardInterrupt:
 			print("Stopping...", file=sys.stderr)
 		finally:

@@ -48,10 +48,8 @@ WHITE = 255
 
 MARGIN = 4
 # Pillow sizes are in pixels, so convert the point sizes at 96 DPI.
-TITLE_SIZE_PT = 12
-BODY_SIZE_PT = 8
-FONT_DPI = 96
-LINE_GAP = 0
+TITLE_SIZE = 16
+BODY_SIZE = 12
 FONT_DIRECTORY = Path(__file__).with_name("font")
 
 # Raspberry Pi SPI hardware chip-select pins (BCM) for bus/device pairs.
@@ -67,6 +65,21 @@ _SPI_HELP = (
 	"/dev/spidev0.0. Add your user to the spi group with "
 	"`sudo usermod -aG spi $USER` and log in again."
 )
+
+
+def format_elapsed(timestamp: int | None, now: float | None = None) -> str:
+	"""Format the time since an epoch-millisecond timestamp."""
+	if timestamp is None:
+		return ""
+
+	current = time.time() if now is None else now
+	elapsed = max(0, int(current - timestamp / 1000))
+	if elapsed < 60:
+		return f"0:{elapsed:02d}"
+	if elapsed < 3600:
+		return f"{elapsed // 60}:{elapsed % 60:02d}"
+	return f"{elapsed // 3600}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
+
 
 # Vendor (Waveshare ESP32-S3-RLCD-4.2) sequence, as used by ESPHome's
 # WAVESHARE-400X300 model. This is the sequence proven on the 4.2" panel.
@@ -146,9 +159,10 @@ class ST7305Display(Display):
 			if not 0 <= value <= 0xFF:
 				raise ValueError(f"{name} must fit in one byte")
 
-		self._title_font = self._load_font("Inter-SemiBold.ttf", TITLE_SIZE_PT)
-		self._body_font = self._load_font("Inter-Regular.ttf", BODY_SIZE_PT)
+		self._title_font = self._load_font("Inter-SemiBold.ttf", TITLE_SIZE)
+		self._body_font = self._load_font("Inter-Regular.ttf", BODY_SIZE)
 		self._image = Image.new("1", (width, height), WHITE)
+		self._state: DisplayState | None = None
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -173,9 +187,8 @@ class ST7305Display(Display):
 		self._flush()
 
 	@staticmethod
-	def _load_font(filename: str, size_pt: int) -> ImageFont.FreeTypeFont:
-		size_px = round(size_pt * FONT_DPI / 72)
-		return ImageFont.truetype(str(FONT_DIRECTORY / filename), size_px)
+	def _load_font(filename: str, size: int) -> ImageFont.FreeTypeFont:
+		return ImageFont.truetype(str(FONT_DIRECTORY / filename), size)
 
 	def _open_spi(self, bus: int | None, device: int, speed_hz: int) -> None:
 		if bus is None:
@@ -331,14 +344,24 @@ class ST7305Display(Display):
 	@staticmethod
 	def _line_height(font: ImageFont.FreeTypeFont) -> int:
 		ascent, descent = font.getmetrics()
-		return ascent + descent + LINE_GAP
+		return ascent + descent
+
+	@classmethod
+	def _line_height_for(cls, line: str, font: ImageFont.FreeTypeFont) -> int:
+		# Blank lines only need the gap above and below, not a full text line.
+		return 2 * MARGIN if not line else cls._line_height(font)
+
+	@classmethod
+	def _lines_height(cls, lines: list[str], font: ImageFont.FreeTypeFont) -> int:
+		return sum(cls._line_height_for(line, font) for line in lines)
 
 	def _draw_lines(self, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, x: int, y: int, max_bottom: int | None = None) -> int:
 		for line in lines:
-			line_height = self._line_height(font)
+			line_height = self._line_height_for(line, font)
 			if max_bottom is not None and y + line_height > max_bottom:
 				break
-			draw.text((x, y), line, font=font, fill=BLACK)
+			if line:
+				draw.text((x, y), line, font=font, fill=BLACK)
 			y += line_height
 		return y
 
@@ -354,37 +377,111 @@ class ST7305Display(Display):
 		lines[-1] = f"{last.rstrip()}..." if last else "..."
 		return lines
 
+	@staticmethod
+	def _split_height(update_height: int, reasoning_height: int, available: int, line_height: int) -> tuple[int, int]:
+		"""Divide ``available`` pixels in proportion to the wrapped text heights."""
+		total = update_height + reasoning_height
+		if total <= 0 or available <= 0:
+			return 0, 0
+		if update_height <= 0:
+			return 0, available
+		if reasoning_height <= 0:
+			return available, 0
+
+		update_share = round(available * update_height / total)
+		if available >= 2 * line_height:
+			update_share = max(line_height, min(update_share, available - line_height))
+		else:
+			# Not enough room for both: keep the newest update visible.
+			update_share = min(available, max(update_share, line_height))
+		return update_share, available - update_share
+
+	def _draw_title(self, draw: ImageDraw.ImageDraw, state: DisplayState, width: int) -> None:
+		elapsed = format_elapsed(state.last_user_timestamp) if state.running else ""
+		elapsed_width = int(draw.textlength(elapsed, font=self._body_font)) if elapsed else 0
+		title_width = width - (elapsed_width + MARGIN if elapsed else 0)
+		title_lines = self._truncate_lines(draw, [" ".join(state.title.split())], self._title_font, max(0, title_width), 1)
+
+		self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
+		if elapsed:
+			title_height = self._line_height(self._title_font)
+			body_height = self._line_height(self._body_font)
+			elapsed_y = MARGIN + max(0, (title_height - body_height) // 2)
+			draw.text((self.width - MARGIN - elapsed_width, elapsed_y), elapsed, font=self._body_font, fill=BLACK)
+
 	def _render(self, state: DisplayState) -> None:
 		image = Image.new("1", (self.width, self.height), WHITE)
 		draw = ImageDraw.Draw(image)
 		width = self.width - 2 * MARGIN
 
-		title_lines = self._wrap_text(draw, state.title, self._title_font, width)
-		title_lines = self._truncate_lines(draw, title_lines, self._title_font, width, 2)
-		y = self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
-		y += 8
-		draw.line((MARGIN, y, self.width - MARGIN, y), fill=BLACK)
-		y += 12
-
+		# The title and tally each occupy exactly one line and never wrap.
+		update_text = state.update_messages[0].strip() if state.update_messages else ""
+		reasoning_text = state.reasoning_messages[0].strip() if state.reasoning_messages else ""
+		update_lines = self._wrap_text(draw, update_text, self._body_font, width) if update_text else []
+		reasoning_lines = self._wrap_text(draw, reasoning_text, self._body_font, width) if reasoning_text else []
 		counts = format_counts(state.tool_counts)
-		counts_lines = self._wrap_text(draw, counts, self._body_font, width) if counts else []
-		counts_y = self.height - MARGIN - len(counts_lines) * self._line_height(self._body_font)
+		counts_lines = self._truncate_lines(draw, [counts], self._body_font, width, 1) if counts else []
 
-		for message in state.messages:
-			lines = self._wrap_text(draw, message, self._body_font, width)
-			if not lines or y + self._line_height(self._body_font) > counts_y:
-				break
-			y = self._draw_lines(draw, lines, self._body_font, MARGIN, y, max_bottom=counts_y)
-			y += 6
+		title_height = self._line_height(self._title_font)
+		body_height = self._line_height(self._body_font)
 
-		if counts:
-			draw.line((MARGIN, counts_y - 6, self.width - MARGIN, counts_y - 6), fill=BLACK)
-			self._draw_lines(draw, counts_lines, self._body_font, MARGIN, counts_y, max_bottom=self.height - MARGIN)
+		content_top = MARGIN + title_height + MARGIN + 1 + MARGIN
+		if counts_lines:
+			counts_y = self.height - MARGIN - body_height
+			counts_line_y = counts_y - MARGIN
+			reasoning_bottom = counts_line_y - MARGIN
+		else:
+			counts_y = None
+			counts_line_y = None
+			reasoning_bottom = self.height - MARGIN
+
+		reasoning_y = content_top
+		update_bottom = reasoning_bottom
+		reasoning_max_bottom = reasoning_bottom
+
+		if update_lines and reasoning_lines:
+			separator_height = MARGIN + 1 + MARGIN
+			available = max(0, reasoning_bottom - content_top - separator_height)
+			update_height, reasoning_height = self._split_height(self._lines_height(update_lines, self._body_font), self._lines_height(reasoning_lines, self._body_font), available, body_height)
+			update_bottom = content_top + update_height
+			reasoning_y = update_bottom + separator_height
+			reasoning_max_bottom = reasoning_y + reasoning_height
+
+		self._draw_title(draw, state, width)
+		y = MARGIN + title_height + MARGIN
+		draw.line((0, y, self.width, y), fill=BLACK)
+
+		if update_lines:
+			self._draw_lines(draw, update_lines, self._body_font, MARGIN, content_top, max_bottom=update_bottom)
+		if update_lines and reasoning_lines:
+			separator_y = update_bottom + MARGIN
+			draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
+		if reasoning_lines:
+			self._draw_lines(draw, reasoning_lines, self._body_font, MARGIN, reasoning_y, max_bottom=reasoning_max_bottom)
+
+		if counts_lines:
+			draw.line((0, counts_line_y, self.width, counts_line_y), fill=BLACK)
+			self._draw_lines(draw, counts_lines, self._body_font, MARGIN, counts_y)
 
 		self._image = image
 
 	def update(self, state: DisplayState) -> None:
+		self._state = state
 		self._render(state)
+		self._flush()
+
+	def tick(self, state: DisplayState | None) -> None:
+		if state is None or not state.running or state.last_user_timestamp is None:
+			return
+
+		if state is not self._state:
+			self._state = state
+			self._render(state)
+		else:
+			draw = ImageDraw.Draw(self._image)
+			title_bottom = MARGIN + self._line_height(self._title_font)
+			draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
+			self._draw_title(draw, state, self.width - 2 * MARGIN)
 		self._flush()
 
 	def close(self) -> None:

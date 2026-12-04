@@ -4,10 +4,10 @@ A small collection of Python automation tools.
 
 ## Tools
 
-| Command               | Description                                                                                                                                 |
-|-----------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
-| `deepseek-peak-hours` | Drives a GPIO pin high while DeepSeek peak hours are active in Hong Kong (weekdays 09:00–12:00 and 14:00–18:00, excluding public holidays). |
-| `opencode-poller`     | Polls a local OpenCode server and publishes the latest assistant messages and tool counts to a `Display` (console by default).              |
+| Command               | Description                                                                                                                                        |
+|-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| `deepseek-peak-hours` | Drives a GPIO pin high while DeepSeek peak hours are active in Hong Kong (weekdays 09:00–12:00 and 14:00–18:00, excluding public holidays).        |
+| `opencode-poller`     | Polls a local OpenCode server and publishes the latest assistant updates, reasoning messages, and tool counts to a `Display` (console by default). |
 
 ## Requirements
 
@@ -90,9 +90,12 @@ export OPENCODE_PASSWORD=your-password
 
 `PASSWORD` is still accepted as a fallback for `OPENCODE_PASSWORD`. If no
 password is set, requests are sent without authentication. The poller shows the
-first session returned by the server. It walks the assistant message pages until
-it has `--message-limit` messages (three by default) or reaches the end, with a
-safety cap of 20 pages per poll.
+first session returned by the server. It keeps walking message pages until it
+reaches the next `user` event, collecting up to `--message-limit` update messages (three by default) and then continuing only far enough to find that boundary.
+If the first event is already a `user` event there is no activity to show.
+Reasoning messages and tool counts only cover messages newer than the most
+recent update message, and are cleared when the first event is `idle`. The
+timestamp of the most recent `user` event is also kept for the elapsed timer.
 
 ## Displays
 
@@ -148,15 +151,26 @@ display = ST7305Display(cs_pin=8, dc_pin=25, reset_pin=27)
 OpenCodePoller(display=display).run()
 ```
 
-The driver renders text with Pillow using the bundled Inter font (`display/font`, SIL Open Font License 1.1). It lays out the session title, the
-newest assistant messages, and the tool counts. It clears the panel to white
-and draws black text. The init sequence enables display inversion (command
-`0x21`), so a set frame-memory bit is white.
+The driver renders text with Pillow using the bundled Inter font (`display/font`, SIL Open Font License 1.1). The title and tool counts are each
+limited to one line; the counts sit at the bottom of the panel. The remaining
+space is divided between the newest update message and the newest reasoning
+message in proportion to how much text each wraps to. Blank lines only add two
+margins of space instead of a full line. The panel is cleared to white and
+draws black text; the init sequence enables display inversion (command `0x21`),
+so a set frame-memory bit is white. While the session is running, the top-right
+corner shows the elapsed time since the most recent `user` event as `0:ss`,
+`m:ss`, or `h:mm:ss`. The poller ticks the display every 50 ms so the timer keeps
+moving even when the server state has not changed.
 
-`DisplayState` carries `title`, `messages`, and `tool_counts`; `messages` is an
-empty list when there is nothing to show and otherwise holds at most
-`message_limit` newest messages, so different display classes can format the
-same data differently.
+`DisplayState` carries `title`, `update_messages`, `reasoning_messages`,
+`tool_counts`, `running`, and `last_user_timestamp`. Both message lists are
+empty when there is nothing to show and otherwise hold at most
+`message_limit` newest entries. Reasoning messages and tool counts only cover
+messages newer than the most recent update message, so different display
+classes can format the same data differently. `running` is true when the first
+event is not an `idle` event; the console appends `*` to the title while
+running. The console display prints every stored update and reasoning message
+without trimming.
 
 ## Running both tools
 
