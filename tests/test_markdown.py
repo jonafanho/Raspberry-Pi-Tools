@@ -61,10 +61,12 @@ def test_markdown_list_markers() -> None:
 
 	bullets = display._markdown.layout("- one\n- two", 300)
 	ordered = display._markdown.layout("1. one\n2. two", 300)
+	counted = display._markdown.layout("3. three\n4. four", 300)
 	nested = display._markdown.layout("- one\n  - nested", 300)
 
 	assert text_lines(bullets)[0].parts[0].spans[0].text == "• "
 	assert text_lines(ordered)[0].parts[0].spans[0].text == "1. "
+	assert [line.parts[0].spans[0].text for line in text_lines(counted)] == ["3. ", "4. "]
 	nested_line = next(line for line in text_lines(nested) if any(span.text == "nested" for part in line.parts for span in part.spans))
 	assert nested_line.parts[0].x > text_lines(nested)[0].parts[0].x
 

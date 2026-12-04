@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
 import requests
@@ -19,11 +20,17 @@ DEFAULT_REQUEST_TIMEOUT = 5.0
 DEFAULT_MESSAGE_LIMIT = 3
 API_PREFIX = "/api"
 DISPLAY_TICK_INTERVAL = 0.05
+_TOOL_PART_TYPES = frozenset({"tool", "tool_use", "tool_call"})
+_NON_TOOL_PART_TYPES = frozenset({"text", "reasoning"})
 
 
 class OpenCodePoller:
-	# noinspection bad-return
 	def __init__(self, base_url: str = DEFAULT_BASE_URL, polling_interval: float = DEFAULT_POLLING_INTERVAL, request_timeout: float = DEFAULT_REQUEST_TIMEOUT, display: Display | None = None, message_limit: int = DEFAULT_MESSAGE_LIMIT, skip: int = 0) -> None:
+		if polling_interval <= 0:
+			raise ValueError("polling_interval must be greater than zero")
+		if request_timeout <= 0:
+			raise ValueError("request_timeout must be greater than zero")
+
 		self.base_url = base_url.rstrip("/")
 		self.polling_interval = polling_interval
 		self.request_timeout = request_timeout
@@ -41,7 +48,7 @@ class OpenCodePoller:
 	def _get_authentication() -> tuple[str, str] | None:
 		# Do not use USERNAME: that is a standard Windows environment variable and
 		# would silently send the local account name as the API username.
-		username = os.getenv("OPENCODE_USERNAME", "opencode")
+		username = os.getenv("OPENCODE_USERNAME") or "opencode"
 		password = os.getenv("OPENCODE_PASSWORD") or os.getenv("PASSWORD")
 		return (username, password) if password else None
 
@@ -91,12 +98,20 @@ class OpenCodePoller:
 		return []
 
 	@classmethod
-	def _extract_text(cls, message: dict[str, Any]) -> str | None:
+	def _part_texts(cls, message: dict[str, Any], part_type: str) -> Iterator[str]:
+		"""Yield the non-empty texts of ``part_type`` parts, newest first."""
 		for part in reversed(cls._message_parts(message)):
-			if isinstance(part, dict) and part.get("type") == "text":
-				text = part.get("text")
-				if isinstance(text, str) and text.strip():
-					return text.strip()
+			if not isinstance(part, dict) or part.get("type") != part_type:
+				continue
+			text = part.get("text")
+			if isinstance(text, str) and text.strip():
+				yield text.strip()
+
+	@classmethod
+	def _extract_text(cls, message: dict[str, Any]) -> str | None:
+		text = next(cls._part_texts(message, "text"), None)
+		if text is not None:
+			return text
 
 		direct_text = message.get("text")
 		if isinstance(direct_text, str) and direct_text.strip():
@@ -105,14 +120,7 @@ class OpenCodePoller:
 
 	@classmethod
 	def _extract_reasoning(cls, message: dict[str, Any]) -> list[str]:
-		"""Return the non-empty reasoning texts in newest-first order."""
-		texts: list[str] = []
-		for part in reversed(cls._message_parts(message)):
-			if isinstance(part, dict) and part.get("type") == "reasoning":
-				text = part.get("text")
-				if isinstance(text, str) and text.strip():
-					texts.append(text.strip())
-		return texts
+		return list(cls._part_texts(message, "reasoning"))
 
 	@classmethod
 	def _tally_tools(cls, message: dict[str, Any], tool_counts: Counter[str]) -> None:
@@ -121,9 +129,13 @@ class OpenCodePoller:
 				continue
 
 			# Text/reasoning parts also have a "type"; only count actual tool parts.
+			part_type = part.get("type")
+			if part_type in _NON_TOOL_PART_TYPES:
+				continue
+
 			tool_name = part.get("tool") or part.get("name")
-			if not tool_name and part.get("type") in {"tool", "tool_use", "tool_call"}:
-				tool_name = part.get("type")
+			if not tool_name and part_type in _TOOL_PART_TYPES:
+				tool_name = part_type
 			if tool_name:
 				tool_counts[str(tool_name).lower()] += 1
 
@@ -229,13 +241,16 @@ class OpenCodePoller:
 
 		return DisplayState(title=title, update_messages=update_messages, reasoning_messages=reasoning_messages, tool_counts=dict(tool_counts), running=session_running, last_user_timestamp=last_user_timestamp)
 
-	def poll_once(self) -> None:
-		state = self.fetch_state()
+	def _publish_state(self, state: DisplayState) -> None:
+		"""Send changed state to the display, keeping the old state on failure."""
 		if state == self.last_state:
 			return
 
-		self.last_state = state
 		self.display.update(state)
+		self.last_state = state
+
+	def poll_once(self) -> None:
+		self._publish_state(self.fetch_state())
 
 	def _poll_loop(self, stop_event: threading.Event) -> None:
 		while not stop_event.is_set():
@@ -258,12 +273,11 @@ class OpenCodePoller:
 		if error is not None:
 			print(f"Failed to poll OpenCode: {error}", file=sys.stderr)
 
-		if state is None or state == self.last_state:
+		if state is None:
 			return
 
-		self.last_state = state
 		try:
-			self.display.update(state)
+			self._publish_state(state)
 		except Exception as e:
 			print(f"Failed to update display: {e}", file=sys.stderr)
 

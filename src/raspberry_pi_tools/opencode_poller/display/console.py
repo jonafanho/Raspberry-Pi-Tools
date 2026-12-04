@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 from .base import Display, DisplayState, format_counts
 
 
@@ -28,4 +26,5 @@ class ConsoleDisplay(Display):
 
 	@staticmethod
 	def _clear_console() -> None:
-		os.system("cls" if os.name == "nt" else "clear")
+		# ANSI clear-screen + cursor-home avoids spawning a subprocess per update.
+		print("\033[2J\033[H", end="", flush=True)

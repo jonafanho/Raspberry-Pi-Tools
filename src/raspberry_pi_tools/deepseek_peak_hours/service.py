@@ -36,7 +36,6 @@ def is_peak_time(now: datetime, holidays: Mapping[str, Any]) -> bool:
 
 
 class DeepSeekPeakHours:
-	# noinspection bad-return
 	def __init__(self, gpio: Any | None = None) -> None:
 		self.gpio = gpio if gpio is not None else load_gpio()
 		self.timezone = ZoneInfo(TIMEZONE)
@@ -58,11 +57,23 @@ class DeepSeekPeakHours:
 		if self.cached_year == year:
 			return self.holiday_cache
 
-		monotonic_now = time.monotonic()
-		if monotonic_now < self.next_fetch_at:
+		if time.monotonic() < self.next_fetch_at:
 			return self.holiday_cache
 
 		self.holiday_cache = {}
+		holidays = self._download_holidays(year)
+		if holidays is None:
+			self.next_fetch_at = time.monotonic() + HOLIDAY_RETRY_SECONDS
+			return self.holiday_cache
+
+		self.holiday_cache = holidays
+		self.cached_year = year
+		self.next_fetch_at = 0.0
+		LOGGER.info("Loaded %s holidays for %s", len(holidays), year)
+		return self.holiday_cache
+
+	@staticmethod
+	def _download_holidays(year: int) -> dict[str, Any] | None:
 		url = HOLIDAY_API_URL.format(year=year)
 		LOGGER.info("Fetching holiday data for %s", year)
 
@@ -70,20 +81,15 @@ class DeepSeekPeakHours:
 			response = requests.get(url, timeout=API_TIMEOUT_SECONDS)
 			response.raise_for_status()
 			payload = response.json()
-			if not isinstance(payload, dict):
+			if not isinstance(payload, dict) or payload.get("code") != 0:
 				raise ValueError(f"unexpected holiday API response: {payload!r}")
 			holidays = payload.get("holiday")
-			if payload.get("code") != 0 or not isinstance(holidays, dict):
+			if not isinstance(holidays, dict):
 				raise ValueError(f"unexpected holiday API response: {payload!r}")
 		except (requests.RequestException, ValueError) as e:
 			LOGGER.warning("Failed to fetch holiday data for %s: %s", year, e)
-			self.next_fetch_at = monotonic_now + HOLIDAY_RETRY_SECONDS
-			return self.holiday_cache
-
-		self.holiday_cache = holidays
-		self.cached_year = year
-		LOGGER.info("Loaded %s holidays for %s", len(holidays), year)
-		return self.holiday_cache
+			return None
+		return holidays
 
 	def check_is_peak(self) -> bool:
 		now = datetime.now(self.timezone)

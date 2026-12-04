@@ -69,7 +69,7 @@ def test_tally_tools_does_not_count_text_parts() -> None:
 	counts: Counter[str] = Counter()
 	OpenCodePoller._tally_tools({
 		"parts": [
-			{"type": "text", "text": "hello"},
+			{"type": "text", "name": "not_a_tool", "text": "hello"},
 			{"type": "tool", "tool": "read_file"},
 			{"type": "tool", "tool": "read_file"},
 			{"type": "tool_use"},
@@ -79,7 +79,6 @@ def test_tally_tools_does_not_count_text_parts() -> None:
 
 
 class FakeResponse:
-	# noinspection bad-return
 	def __init__(self, payload: dict) -> None:
 		self.payload = payload
 
@@ -91,7 +90,6 @@ class FakeResponse:
 
 
 class FakeSession:
-	# noinspection bad-return
 	def __init__(self, payloads: list[dict]) -> None:
 		self.payloads = payloads
 		self.urls: list[str] = []
@@ -105,7 +103,6 @@ class FakeSession:
 
 
 class FakeDisplay(Display):
-	# noinspection bad-return
 	def __init__(self) -> None:
 		self.states: list[DisplayState] = []
 		self.closed = False
@@ -139,6 +136,13 @@ def assistant_message(text: str, tools: list[str] | None = None) -> dict:
 
 def test_default_message_limit_is_three() -> None:
 	assert OpenCodePoller().message_limit == 3
+
+
+def test_rejects_non_positive_timings() -> None:
+	with pytest.raises(ValueError):
+		OpenCodePoller(polling_interval=0)
+	with pytest.raises(ValueError):
+		OpenCodePoller(request_timeout=0)
 
 
 def test_fetch_state_combines_messages_and_tool_counts() -> None:
@@ -395,4 +399,31 @@ def test_poll_once_publishes_to_the_display_only_when_state_changes() -> None:
 	poller.poll_once()
 	poller.poll_once()
 
-	assert display.states == [DisplayState(title="Demo", update_messages=["Done"], tool_counts={"read_file": 1}, running=True)]
+	assert display.states == [
+		DisplayState(title="Demo", update_messages=["Done"], tool_counts={"read_file": 1}, running=True)
+	]
+
+
+class FlakyDisplay(FakeDisplay):
+	def __init__(self) -> None:
+		super().__init__()
+		self.failures = 1
+
+	def update(self, state: DisplayState) -> None:
+		if self.failures:
+			self.failures -= 1
+			raise RuntimeError("display offline")
+		super().update(state)
+
+
+def test_publish_state_retries_after_a_display_failure() -> None:
+	display = FlakyDisplay()
+	poller = OpenCodePoller(display=display)
+	state = DisplayState(title="Demo")
+
+	with pytest.raises(RuntimeError):
+		poller._publish_state(state)
+	assert poller.last_state is None
+
+	poller._publish_state(state)
+	assert display.states == [state]

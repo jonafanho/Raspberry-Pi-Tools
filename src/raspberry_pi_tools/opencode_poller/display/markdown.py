@@ -36,6 +36,22 @@ MIN_CONTENT_WIDTH = 24
 BULLET = "•"
 
 _SPACE_RE = re.compile(r"(\s+)")
+_PLAIN_BLOCK_TYPES = frozenset(
+	{
+		"paragraph",
+		"heading",
+		"blockquote",
+		"list_item",
+		"fence",
+		"code_block",
+		"table",
+		"thead",
+		"tbody",
+		"tr",
+		"th",
+		"td",
+	}
+)
 
 
 @dataclass(frozen=True)
@@ -77,7 +93,7 @@ class TextLine:
 
 	@property
 	def has_content(self) -> bool:
-		return any(span.text for part in self.parts for span in part.spans)
+		return any(span.text.strip() for part in self.parts for span in part.spans)
 
 	def draw(self, draw: ImageDraw.ImageDraw, x_offset: int, y: int, ellipsis: bool = False) -> None:
 		if self.bar_x is not None:
@@ -87,7 +103,7 @@ class TextLine:
 		parts = self.parts
 		if ellipsis:
 			for index in range(len(parts) - 1, -1, -1):
-				if any(span.text for span in parts[index].spans):
+				if any(span.text.strip() for span in parts[index].spans):
 					part = parts[index]
 					parts = list(parts)
 					parts[index] = replace(part, spans=_ellipsize(part.spans, part.width, force=True))
@@ -168,7 +184,7 @@ def _ellipsize(spans: Sequence[Span], max_width: int, force: bool = False) -> li
 		return list(spans)
 
 	ellipsis = "..."
-	font = spans[-1].font if spans else None
+	font = next((span.font for span in reversed(spans) if span.text.strip()), None)
 	if font is None:
 		return []
 	ellipsis_width = _text_width(ellipsis, font)
@@ -209,11 +225,8 @@ class MarkdownRenderer:
 	def __init__(self, style: MarkdownStyle) -> None:
 		self.style = style
 		self._markdown = MarkdownIt("gfm-like", {"html": False, "linkify": False})
-		self._body_ascent, self._body_descent = style.regular.getmetrics()
-		self._line_height = self._body_ascent + self._body_descent
-
-	def line_height(self) -> int:
-		return self._line_height
+		self._body_ascent, body_descent = style.regular.getmetrics()
+		self._line_height = self._body_ascent + body_descent
 
 	def layout(self, text: str, width: int) -> list[LayoutLine]:
 		if not text.strip() or width <= 0:
@@ -230,16 +243,14 @@ class MarkdownRenderer:
 	def height(self, lines: Sequence[LayoutLine]) -> int:
 		return sum(line.height for line in lines)
 
-	def draw(self, draw: ImageDraw.ImageDraw, lines: Sequence[LayoutLine], x: int, y: int, width: int, max_bottom: int, clear_right: int | None = None, ellipsis: bool = True, force_ellipsis: bool = False) -> int:
+	def draw(self, draw: ImageDraw.ImageDraw, lines: Sequence[LayoutLine], x: int, y: int, width: int, max_bottom: int, clear_right: int | None = None, ellipsis: bool = True) -> int:
 		"""Draw ``lines`` at ``x``/``y`` and clip at ``max_bottom``."""
 		if clear_right is None:
 			clear_right = x + width
 
 		last_drawn: tuple[LayoutLine, int] | None = None
-		drew_all = True
 		for index, line in enumerate(lines):
 			if y + line.height > max_bottom:
-				drew_all = False
 				remaining = any(candidate.has_content for candidate in lines[index:])
 				if ellipsis and remaining and last_drawn is not None:
 					last_line, last_y = last_drawn
@@ -251,10 +262,6 @@ class MarkdownRenderer:
 				last_drawn = (line, y)
 			y += line.height
 
-		if force_ellipsis and drew_all and last_drawn is not None:
-			last_line, last_y = last_drawn
-			draw.rectangle((0, last_y, clear_right - 1, last_y + last_line.height - 1), fill=WHITE)
-			last_line.draw(draw, x, last_y, ellipsis=True)
 		return y
 
 	def plain_text(self, text: str) -> str:
@@ -263,7 +270,6 @@ class MarkdownRenderer:
 			return ""
 		tree = SyntaxTreeNode(self._markdown.parse(text))
 		chunks: list[str] = []
-		block_types = {"paragraph", "heading", "blockquote", "list_item", "fence", "code_block", "table", "thead", "tbody", "tr", "th", "td"}
 
 		def collect(node: SyntaxTreeNode) -> None:
 			if node.type == "image":
@@ -276,7 +282,7 @@ class MarkdownRenderer:
 			elif node.children:
 				for child in node.children:
 					collect(child)
-				if node.type in block_types:
+				if node.type in _PLAIN_BLOCK_TYPES:
 					chunks.append(" ")
 			elif node.content:
 				chunks.append(node.content)
@@ -301,13 +307,11 @@ class MarkdownRenderer:
 		node_type = node.type
 
 		if node_type == "paragraph":
-			spans = self._inline_spans(node.children[0].children) if node.children else []
-			self._paragraph(spans, width, lines, indent, bar_x)
+			self._paragraph(self._inline_content(node), width, lines, indent, bar_x)
 			return
 
 		if node_type == "heading":
-			spans = self._inline_spans(node.children[0].children) if node.children else []
-			self._paragraph(self._bold_spans(spans), width, lines, indent, bar_x)
+			self._paragraph(self._bold_spans(self._inline_content(node)), width, lines, indent, bar_x)
 			return
 
 		if node_type in {"bullet_list", "ordered_list"}:
@@ -336,15 +340,19 @@ class MarkdownRenderer:
 		if node.children:
 			self._render_children(node.children, width, lines, indent, bar_x, gap=LIST_GAP)
 
+	def _text_line(self, x: int, width: int, spans: list[Span], bar_x: int | None) -> TextLine:
+		return TextLine([TextPart(x, width, spans)], self._line_height, self._body_ascent, bar_x)
+
 	def _paragraph(self, spans: Sequence[Span], width: int, lines: list[LayoutLine], indent: int, bar_x: int | None) -> None:
 		indent = min(indent, max(0, width - MIN_CONTENT_WIDTH))
 		max_width = max(1, width - indent)
 		for wrapped in self._wrap(spans, max_width):
-			lines.append(TextLine([TextPart(indent, max_width, wrapped)], self._line_height, self._body_ascent, bar_x))
+			lines.append(self._text_line(indent, max_width, wrapped, bar_x))
 
 	def _list(self, node: SyntaxTreeNode, width: int, lines: list[LayoutLine], indent: int, bar_x: int | None, ordered: bool) -> None:
 		items = [child for child in node.children if child.type == "list_item"]
-		for index, item in enumerate(items, start=1):
+		start = int(node.attrs.get("start", 1)) if ordered else 1
+		for index, item in enumerate(items, start=start):
 			marker = f"{index}." if ordered else BULLET
 			self._list_item(item, marker, width, lines, indent, bar_x)
 			if index < len(items) and (not lines or lines[-1].has_content):
@@ -357,21 +365,17 @@ class MarkdownRenderer:
 
 		first = children[0] if children else None
 		if first is not None and first.type == "paragraph":
-			spans = self._inline_spans(first.children[0].children) if first.children else []
-			spans, marker = self._task_marker(spans, marker)
+			spans, marker = self._task_marker(self._inline_content(first), marker)
 			child_indent = self._marker_indent(indent, marker, width)
 			wrapped = self._wrap(spans, max(1, width - child_indent))
-			if wrapped:
-				first_line = [Span(f"{marker} ", marker_font), *wrapped[0]]
-				lines.append(TextLine([TextPart(indent, width - indent, first_line)], self._line_height, self._body_ascent, bar_x))
-				for continuation in wrapped[1:]:
-					lines.append(TextLine([TextPart(child_indent, width - child_indent, continuation)], self._line_height, self._body_ascent, bar_x))
-			else:
-				lines.append(TextLine([TextPart(indent, width - indent, [Span(marker, marker_font)])], self._line_height, self._body_ascent, bar_x))
+			first_line = [Span(f"{marker} ", marker_font), *wrapped[0]]
+			lines.append(self._text_line(indent, width - indent, first_line, bar_x))
+			for continuation in wrapped[1:]:
+				lines.append(self._text_line(child_indent, width - child_indent, continuation, bar_x))
 			children = children[1:]
 		else:
 			child_indent = self._marker_indent(indent, marker, width)
-			lines.append(TextLine([TextPart(indent, width - indent, [Span(marker, marker_font)])], self._line_height, self._body_ascent, bar_x))
+			lines.append(self._text_line(indent, width - indent, [Span(marker, marker_font)], bar_x))
 
 		if children:
 			self._render_children(children, width, lines, child_indent, bar_x, gap=LIST_GAP)
@@ -384,22 +388,22 @@ class MarkdownRenderer:
 
 	@staticmethod
 	def _task_marker(spans: Sequence[Span], marker: str) -> tuple[list[Span], str]:
-		text = "".join(span.text for span in spans)
-		if not text.lower().startswith(("[x]", "[ ]")):
+		full_text = "".join(span.text for span in spans)
+		if not full_text.lower().startswith(("[x]", "[ ]")):
 			return list(spans), marker
-		prefix = text[:3]
+
+		prefix = full_text[:3]
 		remaining = 3
 		result: list[Span] = []
 		for span in spans:
 			if remaining <= 0:
 				result.append(span)
-				continue
-			text = span.text
-			if len(text) <= remaining:
-				remaining -= len(text)
-				continue
-			result.append(replace(span, text=text[remaining:]))
-			remaining = 0
+			elif len(span.text) > remaining:
+				result.append(replace(span, text=span.text[remaining:]))
+				remaining = 0
+			else:
+				remaining -= len(span.text)
+
 		while result and not result[0].text:
 			result.pop(0)
 		if result:
@@ -412,13 +416,8 @@ class MarkdownRenderer:
 		max_width = max(1, width - code_indent)
 		source = content.rstrip("\n").splitlines() or [""]
 		for source_line in source:
-			text = source_line.expandtabs(4)
-			span = Span(text, self.style.monospace)
-			if _text_width(text, self.style.monospace) > max_width:
-				ellipsis_spans = _ellipsize([span], max_width)
-			else:
-				ellipsis_spans = [span]
-			lines.append(TextLine([TextPart(code_indent, max_width, ellipsis_spans)], self._line_height, self._body_ascent, bar_x if bar_x is not None else indent))
+			spans = _ellipsize([Span(source_line.expandtabs(4), self.style.monospace)], max_width)
+			lines.append(self._text_line(code_indent, max_width, spans, bar_x if bar_x is not None else indent))
 
 	# ------------------------------------------------------------------
 	# Tables
@@ -450,7 +449,7 @@ class MarkdownRenderer:
 			for column in range(column_count):
 				if column < len(row):
 					cell = row[column]
-					spans = self._inline_spans(cell.children[0].children) if cell.children else []
+					spans = self._inline_content(cell)
 					row_spans.append(spans)
 					row_align.append(self._cell_alignment(cell))
 					natural[column] = max(natural[column], int(_spans_width(spans)) + 2)
@@ -460,10 +459,15 @@ class MarkdownRenderer:
 			cell_spans.append(row_spans)
 			cell_align.append(row_align)
 
+		header_count = len(header_rows)
+		if column_count > TABLE_MAX_COLUMNS:
+			self._stacked_table(cell_spans, header_count, width, lines, indent, bar_x)
+			return
+
 		available = width - indent - TABLE_GAP * (column_count - 1)
 		widths = self._column_widths(natural, available)
-		if widths is None or column_count > TABLE_MAX_COLUMNS:
-			self._stacked_table(cell_spans, header_rows, width, lines, indent, bar_x)
+		if widths is None:
+			self._stacked_table(cell_spans, header_count, width, lines, indent, bar_x)
 			return
 
 		x_positions: list[int] = []
@@ -498,29 +502,29 @@ class MarkdownRenderer:
 		return "left"
 
 	def _column_widths(self, natural: Sequence[int], available: int) -> list[int] | None:
-		if available < len(natural) * TABLE_MIN_WIDTH:
+		minimum = [max(width, TABLE_MIN_WIDTH) for width in natural]
+		if available < len(minimum) * TABLE_MIN_WIDTH:
 			return None
-		total = sum(max(width, TABLE_MIN_WIDTH) for width in natural)
+
+		total = sum(minimum)
 		if total <= available:
 			extra = available - total
-			widths = [max(width, TABLE_MIN_WIDTH) for width in natural]
-			for index in range(len(widths)):
-				widths[index] += int(extra * widths[index] / total)
-			widths[-1] += available - sum(widths)
-			return widths
+			widths = [width + int(extra * width / total) for width in minimum]
+		else:
+			widths = [max(TABLE_MIN_WIDTH, int(available * width / total)) for width in minimum]
+			while sum(widths) > available:
+				index = max(range(len(widths)), key=widths.__getitem__)
+				if widths[index] <= TABLE_MIN_WIDTH:
+					return None
+				widths[index] -= 1
 
-		widths = [max(TABLE_MIN_WIDTH, int(available * width / total)) for width in natural]
-		while sum(widths) > available:
-			index = max(range(len(widths)), key=lambda candidate: widths[candidate])
-			if widths[index] <= TABLE_MIN_WIDTH:
-				return None
-			widths[index] -= 1
+		# Rounding above can leave a few pixels; give them to the last column.
 		widths[-1] += available - sum(widths)
 		return widths
 
-	def _stacked_table(self, cell_spans: Sequence[Sequence[list[Span]]], header_rows: Sequence[list[SyntaxTreeNode]], width: int, lines: list[LayoutLine], indent: int, bar_x: int | None) -> None:
-		header = cell_spans[0] if header_rows else None
-		start = len(header_rows)
+	def _stacked_table(self, cell_spans: Sequence[Sequence[list[Span]]], header_count: int, width: int, lines: list[LayoutLine], indent: int, bar_x: int | None) -> None:
+		header = cell_spans[0] if header_count else None
+		start = header_count
 
 		if header is not None:
 			header_line: list[Span] = []
@@ -550,6 +554,10 @@ class MarkdownRenderer:
 	# ------------------------------------------------------------------
 	# Inline spans and wrapping
 	# ------------------------------------------------------------------
+
+	def _inline_content(self, node: SyntaxTreeNode) -> list[Span]:
+		"""Return the inline spans inside a block node such as a paragraph."""
+		return self._inline_spans(node.children[0].children) if node.children else []
 
 	def _inline_spans(self, children: Sequence[SyntaxTreeNode], bold: bool = False, italic: bool = False, underline: bool = False, strike: bool = False) -> list[Span]:
 		spans: list[Span] = []
@@ -646,6 +654,10 @@ class MarkdownRenderer:
 
 		if line:
 			lines.append(line)
+
+		# A line can contain only the space that was inserted before a word
+		# that ended up wrapping; drop those invisible lines.
+		lines = [line for line in lines if any(span.text.strip() for span in line)]
 		if not lines:
 			lines.append([])
 		return lines

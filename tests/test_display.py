@@ -31,7 +31,17 @@ def test_console_update_prints_title_latest_messages_and_summary(
 	display.update(DisplayState(title="Demo", update_messages=["Done", "Next"], reasoning_messages=["Thinking", "Older"], tool_counts={"read_file": 2}, running=True))
 
 	output = capsys.readouterr().out
-	assert output.splitlines() == ["Demo*", "-----", "Done", "Next", "-----", "Thinking", "Older", "-----", "Read File ×2"]
+	assert output.splitlines() == [
+		"Demo*",
+		"-----",
+		"Done",
+		"Next",
+		"-----",
+		"Thinking",
+		"Older",
+		"-----",
+		"Read File ×2",
+	]
 
 
 def test_display_state_defaults() -> None:
@@ -69,17 +79,6 @@ def test_st7305_defaults_to_landscape() -> None:
 	assert (display.width, display.height, display.portrait) == (400, 300, False)
 	display._image.putpixel((0, 299), BLACK)
 	assert display._pack()[0] == 0x7F
-
-
-def test_st7305_wraps_words_and_long_words() -> None:
-	display = make_display()
-	draw = ImageDraw.Draw(display._image)
-
-	assert display._wrap_text(draw, "hello world", display._body_font, 40) == ["hello", "world"]
-	lines = display._wrap_text(draw, "abcdefgh", display._body_font, 20)
-	assert len(lines) > 1
-	assert "".join(lines) == "abcdefgh"
-	assert display._wrap_text(draw, "one\n\ntwo", display._body_font, 100) == ["one", "", "two"]
 
 
 def test_st7305_blank_lines_only_take_two_margins() -> None:
@@ -122,7 +121,7 @@ def test_st7305_ellipsizes_overflowing_wrapped_lines() -> None:
 	end = display._draw_lines(draw, ["first", "second", "third"], display._body_font, MARGIN, 0, max_bottom=2 * line_height, ellipsis=True)
 
 	assert end == 2 * line_height
-	assert display._image.crop((MARGIN, line_height, display.width - MARGIN, 2 * line_height)).getextrema() != (WHITE, WHITE)
+	assert display._image.crop((MARGIN, line_height, display.width - MARGIN, 2 * line_height)).getextrema() != (WHITE, WHITE,)
 
 
 def test_st7305_long_title_stops_before_the_elapsed_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,7 +133,7 @@ def test_st7305_long_title_stops_before_the_elapsed_time(monkeypatch: pytest.Mon
 
 	elapsed_width = int(draw.textlength("0:05", font=display._body_font))
 	title_width = display.width - 2 * MARGIN - (elapsed_width + MARGIN)
-	gap = (MARGIN + title_width, MARGIN, display.width - MARGIN - elapsed_width, MARGIN + display._line_height(display._title_font))
+	gap = (MARGIN + title_width, MARGIN, display.width - MARGIN - elapsed_width, MARGIN + display._line_height(display._title_font),)
 
 	assert gap[0] < gap[2]
 	assert display._image.crop(gap).getextrema() == (WHITE, WHITE)
@@ -280,7 +279,7 @@ def test_st7305_shows_page_indicator_when_idle_and_paginated(monkeypatch: pytest
 	state = DisplayState(title="Demo", update_messages=[message])
 	title_height = display._line_height(display._title_font)
 	body_height = display._line_height(display._body_font)
-	top_right = (display.width - 60, MARGIN + max(0, (title_height - body_height) // 2), display.width - MARGIN, MARGIN + title_height)
+	top_right = (display.width - 60, MARGIN + max(0, (title_height - body_height) // 2), display.width - MARGIN, MARGIN + title_height,)
 
 	display.update(state)
 	assert len(display._update_pages) > 1

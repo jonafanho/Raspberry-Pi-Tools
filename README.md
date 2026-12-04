@@ -139,8 +139,9 @@ opencode-poller --display st7305
 ```
 
 If you rewire the panel, adjust the pin defaults in `ST7305Display` (or pass
-`cs_pin`, `dc_pin`, `reset_pin`, `sclk_pin`, `mosi_pin`, `spi_bus`,
-`spi_device`, and `spi_speed_hz` when constructing it directly).
+`cs_pin`, `dc_pin`, `reset_pin`, `spi_bus`, `spi_device`, and `spi_speed_hz`
+when constructing it directly). The SPI clock and data pins are fixed by the
+Raspberry Pi hardware SPI bus.
 
 The display defaults to landscape (`width=400, height=300, portrait=False`).
 For a portrait panel, construct it with `width=300, height=400, portrait=True`.
@@ -175,11 +176,12 @@ wraps to. Text that does not fit is shortened with an ellipsis, including the
 title, update and reasoning messages that overflow their area, and the tool
 counts. While a session is running, the title separator line shows a small white
 marquee that moves each display frame. When a session is not running and the
-update message overflows, the update area pages through its content every 3
+update message overflows, the update area pages through its content every 5
 seconds (by rendered line, no animation) and the top-right shows the current
 page as `(n/total)` in the same place as the running timer. Overflowed title
-and message text is ellipsized, including paged update content. Blank lines only add two margins of space instead of a full
-line. The panel is cleared to white and draws black text; the init sequence
+and message text is ellipsized, including paged update content. Blank lines
+only add two margins of space instead of a full line. The panel is cleared to
+white and draws black text; the init sequence
 enables display inversion (command `0x21`), so a set frame-memory bit is white.
 While the session is running, the top-right corner shows the elapsed time since
 the most recent `user` event as `0:ss`, `m:ss`, or `h:mm:ss`. The poller ticks
@@ -237,15 +239,14 @@ Project layout:
 │               ├── __init__.py
 │               ├── base.py
 │               ├── console.py
+│               ├── markdown.py
 │               ├── st7305.py
-│               └── font/
-│                   ├── Inter-Regular.ttf
-│                   ├── Inter-SemiBold.ttf
-│                   └── OFL.txt
+│               └── font/          # bundled Inter and JetBrains Mono fonts
 └── tests/
     ├── test_deepseek_peak_hours.py
     ├── test_display.py
     ├── test_gpio.py
+    ├── test_markdown.py
     └── test_opencode_poller.py
 ```
 

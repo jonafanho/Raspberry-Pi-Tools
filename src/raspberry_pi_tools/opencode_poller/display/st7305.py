@@ -113,15 +113,13 @@ _WAVESHARE_INIT = (
 
 
 class ST7305Display(Display):
-	"""Render :class:`DisplayState` to a 300x400 ST7305 panel."""
+	"""Render :class:`DisplayState` to an ST7305 panel."""
 
 	def __init__(
 		self,
 		cs_pin: int = 8,
 		dc_pin: int = 25,
 		reset_pin: int = 27,
-		sclk_pin: int = 11,
-		mosi_pin: int = 10,
 		width: int = 400,
 		height: int = 300,
 		portrait: bool = False,
@@ -137,8 +135,6 @@ class ST7305Display(Display):
 		self.cs_pin = cs_pin
 		self.dc_pin = dc_pin
 		self.reset_pin = reset_pin
-		self.sclk_pin = sclk_pin
-		self.mosi_pin = mosi_pin
 		self.width = width
 		self.height = height
 		self.portrait = portrait
@@ -170,6 +166,8 @@ class ST7305Display(Display):
 		self._body_italic_font = self._load_font("Inter-Italic.ttf", BODY_SIZE)
 		self._body_semibold_italic_font = self._load_font("Inter-SemiBoldItalic.ttf", BODY_SIZE)
 		self._mono_font = self._load_font("JetBrainsMono-Regular.ttf", MONO_SIZE)
+		self._title_height = self._line_height(self._title_font)
+		self._body_height = self._line_height(self._body_font)
 		self._markdown = MarkdownRenderer(MarkdownStyle(regular=self._body_font, semibold=self._body_semibold_font, italic=self._body_italic_font, semibold_italic=self._body_semibold_italic_font, monospace=self._mono_font))
 		self._image = Image.new("1", (width, height), WHITE)
 		self._state: DisplayState | None = None
@@ -182,6 +180,7 @@ class ST7305Display(Display):
 		self._marquee_last_advance = 0.0
 		self._last_elapsed = ""
 		self._packed: bytes | None = None
+		self._image_bytes: bytes | None = None
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -314,11 +313,18 @@ class ST7305Display(Display):
 		return bytes(data)
 
 	def _flush(self) -> None:
+		# Packing is much more expensive than comparing raw image bytes, so
+		# skip it when the rendered image has not changed at all.
+		image_bytes = self._image.tobytes()
+		if image_bytes == self._image_bytes and self._packed is not None:
+			return
+
 		# Write the frame in whole row-address chunks that fit in one SPI
 		# transfer. Re-setting the window for each chunk keeps the write
 		# correct even when the SPI controller toggles chip select between
 		# chunks (as it does with hardware CE0/CE1).
 		buffer = self._pack()
+		self._image_bytes = image_bytes
 		if buffer == self._packed:
 			return
 
@@ -335,7 +341,7 @@ class ST7305Display(Display):
 			start: int | None = None
 			for row in range(total_rows):
 				offset = row * bytes_per_row
-				changed = buffer[offset:offset + bytes_per_row] != previous[offset:offset + bytes_per_row]
+				changed = buffer[offset: offset + bytes_per_row] != previous[offset: offset + bytes_per_row]
 				if changed and start is None:
 					start = row
 				elif not changed and start is not None:
@@ -356,36 +362,6 @@ class ST7305Display(Display):
 				offset += count
 
 	@staticmethod
-	def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
-		"""Wrap text to ``max_width`` pixels, splitting words that are too long."""
-		lines: list[str] = []
-		for paragraph in text.splitlines() or [""]:
-			words = paragraph.split()
-			if not words:
-				lines.append("")
-				continue
-
-			line = ""
-			for word in words:
-				candidate = f"{line} {word}" if line else word
-				if draw.textlength(candidate, font=font) <= max_width:
-					line = candidate
-					continue
-				if line:
-					lines.append(line)
-					line = ""
-				while draw.textlength(word, font=font) > max_width:
-					cut = len(word)
-					while cut > 1 and draw.textlength(word[:cut], font=font) > max_width:
-						cut -= 1
-					lines.append(word[:cut])
-					word = word[cut:]
-				line = word
-			if line:
-				lines.append(line)
-		return lines
-
-	@staticmethod
 	def _line_height(font: ImageFont.FreeTypeFont) -> int:
 		ascent, descent = font.getmetrics()
 		return ascent + descent
@@ -394,10 +370,6 @@ class ST7305Display(Display):
 	def _line_height_for(cls, line: str, font: ImageFont.FreeTypeFont) -> int:
 		# Blank lines only need the gap above and below, not a full text line.
 		return 2 * MARGIN if not line else cls._line_height(font)
-
-	@classmethod
-	def _lines_height(cls, lines: list[str], font: ImageFont.FreeTypeFont) -> int:
-		return sum(cls._line_height_for(line, font) for line in lines)
 
 	@staticmethod
 	def _ellipsize_line(draw: ImageDraw.ImageDraw, line: str, font: ImageFont.FreeTypeFont, max_width: int, force: bool = False) -> str:
@@ -421,23 +393,21 @@ class ST7305Display(Display):
 
 	def _draw_lines(self, draw: ImageDraw.ImageDraw, lines: list[str], font: ImageFont.FreeTypeFont, x: int, y: int, max_bottom: int | None = None, ellipsis: bool = False) -> int:
 		max_width = self.width - MARGIN - x
-		drawn: list[tuple[int, str, int]] = []
+		last_text: tuple[int, str, int] | None = None
 		for index, line in enumerate(lines):
 			line_height = self._line_height_for(line, font)
 			if max_bottom is not None and y + line_height > max_bottom:
 				remaining = any(text.strip() for text in lines[index:])
-				if ellipsis and remaining:
-					for previous_y, previous_line, previous_height in reversed(drawn):
-						if not previous_line.strip():
-							continue
-						draw.rectangle((x, previous_y, self.width - 1, previous_y + previous_height - 1), fill=WHITE)
-						fitted = self._ellipsize_line(draw, previous_line, font, max_width, force=True)
-						draw.text((x, previous_y), fitted, font=font, fill=BLACK)
-						break
+				if ellipsis and remaining and last_text is not None:
+					previous_y, previous_line, previous_height = last_text
+					draw.rectangle((x, previous_y, self.width - 1, previous_y + previous_height - 1), fill=WHITE)
+					fitted = self._ellipsize_line(draw, previous_line, font, max_width, force=True)
+					draw.text((x, previous_y), fitted, font=font, fill=BLACK)
 				break
 			if line:
 				draw.text((x, y), line, font=font, fill=BLACK)
-			drawn.append((y, line, line_height))
+				if line.strip():
+					last_text = (y, line, line_height)
 			y += line_height
 		return y
 
@@ -512,14 +482,11 @@ class ST7305Display(Display):
 		right_text = format_elapsed(state.last_user_timestamp) if state.running else page_indicator
 		right_width = int(draw.textlength(right_text, font=self._body_font)) if right_text else 0
 		title_width = width - (right_width + MARGIN if right_text else 0)
-		title = " ".join(self._plain_title(state.title).split())
-		title_lines = self._truncate_lines(draw, [title], self._title_font, max(0, title_width), 1)
+		title_lines = self._truncate_lines(draw, [self._plain_title(state.title)], self._title_font, max(0, title_width), 1)
 
 		self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
 		if right_text:
-			title_height = self._line_height(self._title_font)
-			body_height = self._line_height(self._body_font)
-			right_y = MARGIN + max(0, (title_height - body_height) // 2)
+			right_y = MARGIN + max(0, (self._title_height - self._body_height) // 2)
 			draw.text((self.width - MARGIN - right_width, right_y), right_text, font=self._body_font, fill=BLACK)
 
 	def _render(self, state: DisplayState) -> None:
@@ -535,18 +502,13 @@ class ST7305Display(Display):
 		counts = format_counts(state.tool_counts)
 		counts_lines = self._truncate_lines(draw, [f"{counts} |"], self._body_font, width, 1) if counts else []
 
-		title_height = self._line_height(self._title_font)
-		body_height = self._line_height(self._body_font)
-		content_top = MARGIN + title_height + MARGIN + 1 + MARGIN
+		content_top = MARGIN + self._title_height + MARGIN + 1 + MARGIN
+		update_text_height = self._markdown.height(update_layout)
+		reasoning_text_height = self._markdown.height(reasoning_layout)
 
-		if counts_lines:
-			counts_y = self.height - MARGIN - body_height
-			counts_line_y = counts_y - MARGIN
-			reasoning_bottom = counts_line_y - MARGIN
-		else:
-			counts_y = None
-			counts_line_y = None
-			reasoning_bottom = self.height - MARGIN
+		counts_y = self.height - MARGIN - self._body_height
+		counts_line_y = counts_y - MARGIN
+		reasoning_bottom = counts_line_y - MARGIN if counts_lines else self.height - MARGIN
 
 		reasoning_y = content_top
 		update_bottom = reasoning_bottom
@@ -555,13 +517,13 @@ class ST7305Display(Display):
 		if update_layout and reasoning_layout:
 			separator_height = MARGIN + 1 + MARGIN
 			available = max(0, reasoning_bottom - content_top - separator_height)
-			update_height, reasoning_share = self._split_height(self._markdown.height(update_layout), self._markdown.height(reasoning_layout), available, body_height)
+			update_height, reasoning_share = self._split_height(update_text_height, reasoning_text_height, available, self._body_height)
 			update_bottom = content_top + update_height
 			reasoning_y = update_bottom + separator_height
 			reasoning_max_bottom = reasoning_y + reasoning_share
 
 		update_area_height = max(0, update_bottom - content_top)
-		if not state.running and update_layout and self._markdown.height(update_layout) > update_area_height:
+		if not state.running and update_layout and update_text_height > update_area_height:
 			pages = self._paginate_lines(update_layout, update_area_height)
 			page_key = (update_text, update_area_height)
 			if page_key != self._update_page_key:
@@ -583,7 +545,7 @@ class ST7305Display(Display):
 			page_indicator = f"({self._update_page + 1}/{len(self._update_pages)})"
 
 		self._draw_title(draw, state, width, page_indicator=page_indicator)
-		separator_y = MARGIN + title_height + MARGIN
+		separator_y = MARGIN + self._title_height + MARGIN
 		draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
 		if state.running:
 			self._draw_marquee(draw, separator_y)
@@ -636,7 +598,7 @@ class ST7305Display(Display):
 
 			self._last_elapsed = elapsed
 			draw = ImageDraw.Draw(self._image)
-			title_bottom = MARGIN + self._line_height(self._title_font)
+			title_bottom = MARGIN + self._title_height
 			draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
 			self._draw_title(draw, state, self.width - 2 * MARGIN)
 			separator_y = title_bottom + MARGIN
@@ -661,4 +623,5 @@ class ST7305Display(Display):
 	def close(self) -> None:
 		if self._spi is not None:
 			self._spi.close()
+			self._spi = None
 		self.gpio.cleanup(self._output_pins)
