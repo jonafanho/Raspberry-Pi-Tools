@@ -26,7 +26,7 @@ WHITE = 255
 
 BLOCK_GAP = 3
 LIST_GAP = 1
-LIST_INDENT = 10
+LIST_INDENT = 8
 QUOTE_INDENT = 7
 CODE_INDENT = 5
 TABLE_GAP = 6
@@ -230,14 +230,16 @@ class MarkdownRenderer:
 	def height(self, lines: Sequence[LayoutLine]) -> int:
 		return sum(line.height for line in lines)
 
-	def draw(self, draw: ImageDraw.ImageDraw, lines: Sequence[LayoutLine], x: int, y: int, width: int, max_bottom: int, clear_right: int | None = None, ellipsis: bool = True) -> int:
+	def draw(self, draw: ImageDraw.ImageDraw, lines: Sequence[LayoutLine], x: int, y: int, width: int, max_bottom: int, clear_right: int | None = None, ellipsis: bool = True, force_ellipsis: bool = False) -> int:
 		"""Draw ``lines`` at ``x``/``y`` and clip at ``max_bottom``."""
 		if clear_right is None:
 			clear_right = x + width
 
 		last_drawn: tuple[LayoutLine, int] | None = None
+		drew_all = True
 		for index, line in enumerate(lines):
 			if y + line.height > max_bottom:
+				drew_all = False
 				remaining = any(candidate.has_content for candidate in lines[index:])
 				if ellipsis and remaining and last_drawn is not None:
 					last_line, last_y = last_drawn
@@ -248,6 +250,11 @@ class MarkdownRenderer:
 			if line.has_content:
 				last_drawn = (line, y)
 			y += line.height
+
+		if force_ellipsis and drew_all and last_drawn is not None:
+			last_line, last_y = last_drawn
+			draw.rectangle((0, last_y, clear_right - 1, last_y + last_line.height - 1), fill=WHITE)
+			last_line.draw(draw, x, last_y, ellipsis=True)
 		return y
 
 	def plain_text(self, text: str) -> str:
@@ -372,7 +379,7 @@ class MarkdownRenderer:
 	def _marker_indent(self, indent: int, marker: str, width: int) -> int:
 		marker_font = self.style.semibold
 		marker_width = int(_text_width(f"{marker} ", marker_font))
-		gap = max(LIST_INDENT, marker_width + 2)
+		gap = max(LIST_INDENT, marker_width)
 		return min(indent + gap, max(marker_width, width - MIN_CONTENT_WIDTH))
 
 	@staticmethod

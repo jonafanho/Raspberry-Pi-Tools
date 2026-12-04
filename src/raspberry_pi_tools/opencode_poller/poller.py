@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from collections import Counter
 from typing import Any
@@ -32,6 +33,9 @@ class OpenCodePoller:
 		self.last_state: DisplayState | None = None
 		self.session = requests.Session()
 		self.session.auth = self._get_authentication()
+		self._lock = threading.Lock()
+		self._pending_state: DisplayState | None = None
+		self._poll_error: Exception | None = None
 
 	@staticmethod
 	def _get_authentication() -> tuple[str, str] | None:
@@ -233,19 +237,46 @@ class OpenCodePoller:
 		self.last_state = state
 		self.display.update(state)
 
-	def run(self) -> None:
+	def _poll_loop(self, stop_event: threading.Event) -> None:
+		while not stop_event.is_set():
+			try:
+				state = self.fetch_state()
+				with self._lock:
+					self._pending_state = state
+			except Exception as e:
+				with self._lock:
+					self._poll_error = e
+			stop_event.wait(self.polling_interval)
+
+	def _consume_pending(self) -> None:
+		with self._lock:
+			state = self._pending_state
+			error = self._poll_error
+			self._pending_state = None
+			self._poll_error = None
+
+		if error is not None:
+			print(f"Failed to poll OpenCode: {error}", file=sys.stderr)
+
+		if state is None or state == self.last_state:
+			return
+
+		self.last_state = state
 		try:
-			next_poll = 0.0
+			self.display.update(state)
+		except Exception as e:
+			print(f"Failed to update display: {e}", file=sys.stderr)
+
+	def run(self) -> None:
+		stop_event = threading.Event()
+		thread = threading.Thread(target=self._poll_loop, args=(stop_event,), name="opencode-poller", daemon=True)
+		thread.start()
+		try:
 			next_tick = 0.0
 			while True:
-				now = time.monotonic()
-				if now >= next_poll:
-					try:
-						self.poll_once()
-					except Exception as e:
-						print(f"Failed to poll OpenCode: {e}", file=sys.stderr)
-					next_poll = time.monotonic() + self.polling_interval
+				self._consume_pending()
 
+				now = time.monotonic()
 				if now >= next_tick:
 					try:
 						self.display.tick(self.last_state)
@@ -253,9 +284,10 @@ class OpenCodePoller:
 						print(f"Failed to refresh display: {e}", file=sys.stderr)
 					next_tick = time.monotonic() + DISPLAY_TICK_INTERVAL
 
-				sleep_until = min(next_poll, next_tick)
-				time.sleep(max(0.0, sleep_until - time.monotonic()))
+				time.sleep(max(0.0, next_tick - time.monotonic()))
 		except KeyboardInterrupt:
 			print("Stopping...", file=sys.stderr)
 		finally:
+			stop_event.set()
+			thread.join(timeout=1.0)
 			self.display.close()

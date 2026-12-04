@@ -55,6 +55,7 @@ BODY_SIZE = 12
 MONO_SIZE = 10
 FONT_DIRECTORY = Path(__file__).with_name("font")
 UPDATE_PAGE_INTERVAL = 5.0
+MARQUEE_WIDTH = 16
 
 # Raspberry Pi SPI hardware chip-select pins (BCM) for bus/device pairs.
 _RPI_HARDWARE_CS = {
@@ -176,7 +177,11 @@ class ST7305Display(Display):
 		self._update_page = 0
 		self._update_page_started = 0.0
 		self._update_pages: list[list[LayoutLine]] = [[]]
-		self._update_page_key: tuple[str, int, bool] | None = None
+		self._update_page_key: tuple[str, int] | None = None
+		self._marquee_x = -MARQUEE_WIDTH
+		self._marquee_last_advance = 0.0
+		self._last_elapsed = ""
+		self._packed: bytes | None = None
 		self._spi: Any | None = None
 		self._manual_cs = True
 		self._output_pins = [self.dc_pin, self.reset_pin]
@@ -295,17 +300,17 @@ class ST7305Display(Display):
 		"""Convert the Pillow image to the ST7305's block-packed framebuffer."""
 		image = self._image if self.portrait else self._image.transpose(Image.Transpose.ROTATE_270)
 		width, height = image.size
-		pixels = image.load()
+		pixels = image.convert("L").tobytes()
 		data = bytearray(width * height // 8)
 		for y in range(0, height, 2):
-			row = (y // 2) * (width // 4)
+			row0 = y * width
+			row1 = row0 + width
+			out = (y // 2) * (width // 4)
 			for x in range(0, width, 4):
-				value = 0
-				for dx in range(4):
-					for dy in range(2):
-						# Mode "1" pixels are 0 (black) or 255 (white).
-						value = (value << 1) | (1 if pixels[x + dx, y + dy] else 0)
-				data[row + x // 4] = value
+				p = row0 + x
+				q = row1 + x
+				data[out] = ((1 << 7 if pixels[p] else 0) | (1 << 6 if pixels[q] else 0) | (1 << 5 if pixels[p + 1] else 0) | (1 << 4 if pixels[q + 1] else 0) | (1 << 3 if pixels[p + 2] else 0) | (1 << 2 if pixels[q + 2] else 0) | (1 << 1 if pixels[p + 3] else 0) | (1 if pixels[q + 3] else 0))
+				out += 1
 		return bytes(data)
 
 	def _flush(self) -> None:
@@ -314,16 +319,41 @@ class ST7305Display(Display):
 		# correct even when the SPI controller toggles chip select between
 		# chunks (as it does with hardware CE0/CE1).
 		buffer = self._pack()
+		if buffer == self._packed:
+			return
+
 		bytes_per_row = self.width // 4 if self.portrait else self.height // 4
 		total_rows = len(buffer) // bytes_per_row
 		rows_per_chunk = max(1, 4096 // bytes_per_row)
-		for offset in range(0, total_rows, rows_per_chunk):
-			count = min(rows_per_chunk, total_rows - offset)
-			start = offset * bytes_per_row
-			end = start + count * bytes_per_row
-			self._send(0x2A, bytes((self.column_start, self.column_end)))
-			self._send(0x2B, bytes((self.row_start + offset, self.row_start + offset + count - 1)))
-			self._send(0x2C, buffer[start:end])
+		previous = self._packed
+		self._packed = buffer
+
+		if previous is None:
+			ranges = [(0, total_rows)]
+		else:
+			ranges: list[tuple[int, int]] = []
+			start: int | None = None
+			for row in range(total_rows):
+				offset = row * bytes_per_row
+				changed = buffer[offset:offset + bytes_per_row] != previous[offset:offset + bytes_per_row]
+				if changed and start is None:
+					start = row
+				elif not changed and start is not None:
+					ranges.append((start, row))
+					start = None
+			if start is not None:
+				ranges.append((start, total_rows))
+
+		for range_start, range_end in ranges:
+			offset = range_start
+			while offset < range_end:
+				count = min(rows_per_chunk, range_end - offset)
+				start = offset * bytes_per_row
+				end = start + count * bytes_per_row
+				self._send(0x2A, bytes((self.column_start, self.column_end)))
+				self._send(0x2B, bytes((self.row_start + offset, self.row_start + offset + count - 1)))
+				self._send(0x2C, buffer[start:end])
+				offset += count
 
 	@staticmethod
 	def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
@@ -462,24 +492,35 @@ class ST7305Display(Display):
 			pages.append(page)
 		return pages or [list(lines)]
 
+	def _advance_marquee(self) -> None:
+		self._marquee_x += 1
+		if self._marquee_x >= self.width:
+			self._marquee_x = -MARQUEE_WIDTH
+
+	def _draw_marquee(self, draw: ImageDraw.ImageDraw, y: int) -> None:
+		x0 = max(0, self._marquee_x)
+		x1 = min(self.width - 1, self._marquee_x + MARQUEE_WIDTH - 1)
+		if x0 <= x1:
+			draw.line((x0, y, x1, y), fill=WHITE)
+
 	def _plain_title(self, title: str) -> str:
 		if self._plain_title_cache is None or self._plain_title_cache[0] != title:
 			self._plain_title_cache = (title, self._markdown.plain_text(title))
 		return self._plain_title_cache[1]
 
-	def _draw_title(self, draw: ImageDraw.ImageDraw, state: DisplayState, width: int) -> None:
-		elapsed = format_elapsed(state.last_user_timestamp) if state.running else ""
-		elapsed_width = int(draw.textlength(elapsed, font=self._body_font)) if elapsed else 0
-		title_width = width - (elapsed_width + MARGIN if elapsed else 0)
+	def _draw_title(self, draw: ImageDraw.ImageDraw, state: DisplayState, width: int, page_indicator: str = "") -> None:
+		right_text = format_elapsed(state.last_user_timestamp) if state.running else page_indicator
+		right_width = int(draw.textlength(right_text, font=self._body_font)) if right_text else 0
+		title_width = width - (right_width + MARGIN if right_text else 0)
 		title = " ".join(self._plain_title(state.title).split())
 		title_lines = self._truncate_lines(draw, [title], self._title_font, max(0, title_width), 1)
 
 		self._draw_lines(draw, title_lines, self._title_font, MARGIN, MARGIN)
-		if elapsed:
+		if right_text:
 			title_height = self._line_height(self._title_font)
 			body_height = self._line_height(self._body_font)
-			elapsed_y = MARGIN + max(0, (title_height - body_height) // 2)
-			draw.text((self.width - MARGIN - elapsed_width, elapsed_y), elapsed, font=self._body_font, fill=BLACK)
+			right_y = MARGIN + max(0, (title_height - body_height) // 2)
+			draw.text((self.width - MARGIN - right_width, right_y), right_text, font=self._body_font, fill=BLACK)
 
 	def _render(self, state: DisplayState) -> None:
 		image = Image.new("1", (self.width, self.height), WHITE)
@@ -496,8 +537,8 @@ class ST7305Display(Display):
 
 		title_height = self._line_height(self._title_font)
 		body_height = self._line_height(self._body_font)
-
 		content_top = MARGIN + title_height + MARGIN + 1 + MARGIN
+
 		if counts_lines:
 			counts_y = self.height - MARGIN - body_height
 			counts_line_y = counts_y - MARGIN
@@ -514,10 +555,10 @@ class ST7305Display(Display):
 		if update_layout and reasoning_layout:
 			separator_height = MARGIN + 1 + MARGIN
 			available = max(0, reasoning_bottom - content_top - separator_height)
-			update_height, reasoning_height = self._split_height(self._markdown.height(update_layout), self._markdown.height(reasoning_layout), available, body_height)
+			update_height, reasoning_share = self._split_height(self._markdown.height(update_layout), self._markdown.height(reasoning_layout), available, body_height)
 			update_bottom = content_top + update_height
 			reasoning_y = update_bottom + separator_height
-			reasoning_max_bottom = reasoning_y + reasoning_height
+			reasoning_max_bottom = reasoning_y + reasoning_share
 
 		update_area_height = max(0, update_bottom - content_top)
 		if not state.running and update_layout and self._markdown.height(update_layout) > update_area_height:
@@ -537,15 +578,23 @@ class ST7305Display(Display):
 			self._update_page = 0
 			current_update_layout = update_layout
 
-		self._draw_title(draw, state, width)
-		y = MARGIN + title_height + MARGIN
-		draw.line((0, y, self.width, y), fill=BLACK)
+		page_indicator = ""
+		if not state.running and len(self._update_pages) > 1:
+			page_indicator = f"({self._update_page + 1}/{len(self._update_pages)})"
+
+		self._draw_title(draw, state, width, page_indicator=page_indicator)
+		separator_y = MARGIN + title_height + MARGIN
+		draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
+		if state.running:
+			self._draw_marquee(draw, separator_y)
+		else:
+			self._marquee_x = -MARQUEE_WIDTH
 
 		if current_update_layout:
 			self._markdown.draw(draw, current_update_layout, MARGIN, content_top, width, update_bottom, clear_right=self.width)
 		if update_layout and reasoning_layout:
-			separator_y = update_bottom + MARGIN
-			draw.line((0, separator_y, self.width, separator_y), fill=BLACK)
+			reasoning_separator_y = update_bottom + MARGIN
+			draw.line((0, reasoning_separator_y, self.width, reasoning_separator_y), fill=BLACK)
 		if reasoning_layout:
 			self._markdown.draw(draw, reasoning_layout, MARGIN, reasoning_y, width, reasoning_max_bottom, clear_right=self.width)
 
@@ -564,19 +613,39 @@ class ST7305Display(Display):
 		if state is None:
 			return
 
-		if state.running and state.last_user_timestamp is not None:
+		if state.running:
+			now = time.monotonic()
+			marquee_moved = False
+			if now - self._marquee_last_advance >= 0.1:
+				self._advance_marquee()
+				self._marquee_last_advance = now
+				marquee_moved = True
+
+			elapsed = format_elapsed(state.last_user_timestamp) if state.last_user_timestamp is not None else ""
+			elapsed_changed = elapsed != self._last_elapsed
+
 			if state is not self._state:
 				self._state = state
+				self._last_elapsed = elapsed
 				self._render(state)
-			else:
-				draw = ImageDraw.Draw(self._image)
-				title_bottom = MARGIN + self._line_height(self._title_font)
-				draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
-				self._draw_title(draw, state, self.width - 2 * MARGIN)
+				self._flush()
+				return
+
+			if not marquee_moved and not elapsed_changed:
+				return
+
+			self._last_elapsed = elapsed
+			draw = ImageDraw.Draw(self._image)
+			title_bottom = MARGIN + self._line_height(self._title_font)
+			draw.rectangle((0, 0, self.width - 1, title_bottom - 1), fill=WHITE)
+			self._draw_title(draw, state, self.width - 2 * MARGIN)
+			separator_y = title_bottom + MARGIN
+			draw.line((0, separator_y, self.width - 1, separator_y), fill=BLACK)
+			self._draw_marquee(draw, separator_y)
 			self._flush()
 			return
 
-		if state.running or len(self._update_pages) <= 1:
+		if len(self._update_pages) <= 1:
 			return
 
 		now = time.monotonic()

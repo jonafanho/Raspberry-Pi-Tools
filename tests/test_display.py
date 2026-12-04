@@ -223,13 +223,12 @@ def test_st7305_does_not_page_update_while_running(monkeypatch: pytest.MonkeyPat
 	state = DisplayState(title="Demo", update_messages=[message], running=True, last_user_timestamp=1_000_000)
 
 	display.update(state)
-	first = display._image.copy()
 
 	now[0] += 5.1
 	display.tick(state)
 
 	assert display._update_page == 0
-	assert display._image.tobytes() == first.tobytes()
+	assert len(display._update_pages) == 1
 
 
 def test_st7305_resets_update_page_when_content_changes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,3 +245,50 @@ def test_st7305_resets_update_page_when_content_changes(monkeypatch: pytest.Monk
 
 	display.update(DisplayState(title="Demo", update_messages=[message + "\nextra"]))
 	assert display._update_page == 0
+
+
+def test_st7305_marquee_animates_only_while_running(monkeypatch: pytest.MonkeyPatch) -> None:
+	now = [1000.0]
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.monotonic", lambda: now[0])
+	display = make_display()
+	running = DisplayState(title="Demo", running=True, last_user_timestamp=1_000_000)
+	idle = DisplayState(title="Demo")
+	separator_y = MARGIN + display._line_height(display._title_font) + MARGIN
+
+	display.update(running)
+	assert all(display._image.getpixel((px, separator_y)) == BLACK for px in range(display.width))
+
+	now[0] += 0.1
+	display.tick(running)
+	assert -16 < display._marquee_x < display.width
+	assert any(display._image.getpixel((px, separator_y)) == WHITE for px in range(display.width))
+
+	display._marquee_x = display.width - 1
+	now[0] += 0.1
+	display.tick(running)
+	assert display._marquee_x == -16
+
+	display.update(idle)
+	assert all(display._image.getpixel((px, separator_y)) == BLACK for px in range(display.width))
+
+
+def test_st7305_shows_page_indicator_when_idle_and_paginated(monkeypatch: pytest.MonkeyPatch) -> None:
+	now = [1000.0]
+	monkeypatch.setattr("raspberry_pi_tools.opencode_poller.display.st7305.time.monotonic", lambda: now[0])
+	display = make_display()
+	message = "\n\n".join(f"line {i}" for i in range(40))
+	state = DisplayState(title="Demo", update_messages=[message])
+	title_height = display._line_height(display._title_font)
+	body_height = display._line_height(display._body_font)
+	top_right = (display.width - 60, MARGIN + max(0, (title_height - body_height) // 2), display.width - MARGIN, MARGIN + title_height)
+
+	display.update(state)
+	assert len(display._update_pages) > 1
+	before = display._image.crop(top_right).copy()
+	assert before.getextrema() != (WHITE, WHITE)
+
+	now[0] += 5.0
+	display.tick(state)
+	after = display._image.crop(top_right).copy()
+	assert after.getextrema() != (WHITE, WHITE)
+	assert after.tobytes() != before.tobytes()

@@ -173,13 +173,20 @@ bottom of the panel. The remaining space is divided between the newest update
 message and the newest reasoning message in proportion to how much text each
 wraps to. Text that does not fit is shortened with an ellipsis, including the
 title, update and reasoning messages that overflow their area, and the tool
-counts. Blank lines only add two margins of space instead of a full line. The
-panel is cleared to white and draws black text; the init sequence enables
-display inversion (command `0x21`), so a set frame-memory bit is white. While
-the session is running, the top-right corner shows the elapsed time since the
-most recent `user` event as `0:ss`, `m:ss`, or `h:mm:ss`. The poller ticks the
-display every 50 ms so the timer keeps moving even when the server state has not
-changed.
+counts. While a session is running, the title separator line shows a small white
+marquee that moves each display frame. When a session is not running and the
+update message overflows, the update area pages through its content every 3
+seconds (by rendered line, no animation) and the top-right shows the current
+page as `(n/total)` in the same place as the running timer. Overflowed title
+and message text is ellipsized, including paged update content. Blank lines only add two margins of space instead of a full
+line. The panel is cleared to white and draws black text; the init sequence
+enables display inversion (command `0x21`), so a set frame-memory bit is white.
+While the session is running, the top-right corner shows the elapsed time since
+the most recent `user` event as `0:ss`, `m:ss`, or `h:mm:ss`. The poller ticks
+the display every 50 ms so animations keep moving even when the server state has
+not changed, and HTTP polling runs on a background thread so requests do not
+block display updates. The polling interval is counted after each poll request
+completes.
 
 `DisplayState` carries `title`, `update_messages`, `reasoning_messages`,
 `tool_counts`, `running`, and `last_user_timestamp`. Both message lists are
